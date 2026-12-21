@@ -182,7 +182,11 @@ async def demo_service_roundtrip() -> None:
 
     await runner.cleanup()
 
-asyncio.run(demo_service_roundtrip())
+# Run inside a dedicated thread so asyncio.run() works in both plain Python and Jupyter/Quarto.
+from concurrent.futures import ThreadPoolExecutor
+
+with ThreadPoolExecutor(max_workers=1) as _pool:
+    _pool.submit(asyncio.run, demo_service_roundtrip()).result()
 ```
 
 ### Triển khai Daemon thật cho `Gipformer 1.5` & mở cho Web / App khác gọi
