@@ -38,7 +38,7 @@ flowchart TB
 
 ### Phân biệt Frame-Causal Conv vs Chunk-Causal Attention
 
-Trong đồ thị trên (xem `src/edge_asr/streaming_model.py` và script PyTorch tương ứng `scripts/export_pytorch_streaming.py`):
+Trong đồ thị trên (xem `src/edge_asr/streaming_model.py` và script PyTorch tương ứng `scripts/export_pytorch_streaming.py`), **lưu ý minh bạch:** `CausalStreamingConvAttnCTC` dùng trọng số khởi tạo cố định (`seed=42`, chưa huấn luyện trên tập audio thật) để bạn kiểm chứng đồ thị stateful ONNX, độ trôi cache INT8 và decoder chỉ trong `< 1 giây` trên CPU mà không cần GPU. Để chạy nhận dạng tiếng Việt thật đã huấn luyện, hãy dùng Hướng A (`Gipformer 1.5` & `Vi-30M`) ở Bài 03.
 
 - **Depthwise Conv (`kernel_size = 5`):** Chỉ nhìn lùi 4 frame quá khứ chứa trong `conv_cache_in` (`[1, 64, 4]`) nên hoàn toàn **frame-causal** (đầu ra tại $t$ không phụ thuộc frame $t+1$).
 - **Rolling KV-Cache Attention (`cache_len = 16`):** Mọi query `Q` trong chunk hiện tại cùng attend lên `K_all = concat(k_cache, K_new)` — tức **chunk-causal** (các frame trong cùng một chunk thấy nhau). Đây chính là nguyên lý tiêu chuẩn của **Zipformer / Emformer / FastConformer**: độ trễ nhìn trước đúng bằng `chunk_frames × hop_ms`.
@@ -157,7 +157,7 @@ Trên macOS, Linux và Android NDK, luồng đọc microphone (real-time thread)
 - Tách `alignas(64)` cho `read_idx_` và `write_idx_` để tránh *false sharing* giữa cache line của CPU producer và consumer.
 - Đồng bộ **`memory_order_acquire` / `memory_order_release`** trên `std::atomic<std::size_t>`.
 
-Biên dịch và chạy thử trực tiếp trên macOS hoặc Linux:
+Biên dịch và chạy thử trực tiếp trên macOS hoặc Linux (`edge_asr_cli` chạy **kiểm thử áp lực 2 luồng `std::thread` đồng thời** qua `16 s` audio = `256,000` mẫu, quấn vòng ring buffer `4,096` mẫu hơn **62 lần** với `0` mẫu rơi):
 
 ```bash
 cmake -B build-native -S native -DCMAKE_BUILD_TYPE=Release

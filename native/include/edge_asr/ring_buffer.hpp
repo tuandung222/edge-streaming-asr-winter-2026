@@ -26,6 +26,13 @@ public:
         return w - r;
     }
 
+    // Producer thread only: conservative lower bound on writable space.
+    std::size_t free_space() const noexcept {
+        const std::size_t w = write_idx_.load(std::memory_order_relaxed);
+        const std::size_t r = read_idx_.load(std::memory_order_acquire);
+        return capacity_ - (w - r);
+    }
+
     std::uint64_t dropped_samples() const noexcept {
         return dropped_.load(std::memory_order_relaxed);
     }

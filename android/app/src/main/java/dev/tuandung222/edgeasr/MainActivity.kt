@@ -138,17 +138,30 @@ private fun StreamingAsrScreen(controller: StreamingAsrController) {
                 onClick = {
                     scope.launch {
                         try {
-                            ModelDeliveryManager.downloadGipformerStreaming(
-                                targetDir = controller.getGipformerDir(),
-                                onProgress = { controller.updateStatus(it) },
-                            )
+                            if (state.mode == AsrMode.TRUE_STREAMING_GIPFORMER) {
+                                ModelDeliveryManager.downloadGipformerStreaming(
+                                    targetDir = controller.getGipformerDir(),
+                                    onProgress = { controller.updateStatus(it) },
+                                )
+                            } else {
+                                ModelDeliveryManager.downloadVi30mAndSileroVad(
+                                    modelsRoot = controller.getModelsRoot(),
+                                    onProgress = { controller.updateStatus(it) },
+                                )
+                            }
                         } catch (ex: Exception) {
                             controller.updateStatus("Tải model lỗi: ${ex.message}")
                         }
                     }
                 },
             ) {
-                Text("Tải Gipformer INT8")
+                Text(
+                    if (state.mode == AsrMode.TRUE_STREAMING_GIPFORMER) {
+                        "Tải Gipformer INT8"
+                    } else {
+                        "Tải Vi-30M + VAD"
+                    },
+                )
             }
         }
 
@@ -161,8 +174,14 @@ private fun StreamingAsrScreen(controller: StreamingAsrController) {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "RTF: %.3f  |  Chunk: %.1f ms  |  Thermal: %d  |  Page: %d B"
-                        .format(state.rtf, state.lastChunkMs, state.thermalStatus, state.pageSizeBytes),
+                    text = "RTF: %.3f  |  Chunk: %.1f ms  |  Drops: %d  |  Thermal: %d  |  Page: %d B"
+                        .format(
+                            state.rtf,
+                            state.lastChunkMs,
+                            state.droppedSamples,
+                            state.thermalStatus,
+                            state.pageSizeBytes,
+                        ),
                     style = MaterialTheme.typography.bodySmall,
                 )
             }

@@ -116,6 +116,29 @@ Java_dev_tuandung222_edgeasr_NativeAudioRingBridge_nativePopDirect(
 }
 
 JNIEXPORT jlong JNICALL
+Java_dev_tuandung222_edgeasr_NativeAudioRingBridge_nativeDroppedSamples(
+    JNIEnv*,
+    jobject,
+    jlong handle_ptr) {
+    auto* handle = reinterpret_cast<AudioBridgeHandle*>(handle_ptr);
+    if (handle == nullptr) {
+        return 0L;
+    }
+    return static_cast<jlong>(handle->ring.dropped_samples());
+}
+
+JNIEXPORT void JNICALL
+Java_dev_tuandung222_edgeasr_NativeAudioRingBridge_nativeReset(
+    JNIEnv*,
+    jobject,
+    jlong handle_ptr) {
+    auto* handle = reinterpret_cast<AudioBridgeHandle*>(handle_ptr);
+    if (handle != nullptr) {
+        handle->ring.reset();
+    }
+}
+
+JNIEXPORT jlong JNICALL
 Java_dev_tuandung222_edgeasr_NativeAudioRingBridge_nativeGetPageSize(JNIEnv*, jobject) {
     return static_cast<jlong>(sysconf(_SC_PAGESIZE));
 }

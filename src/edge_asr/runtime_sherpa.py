@@ -31,7 +31,9 @@ class ModelSpec(BaseModel):
     approx_mb: int
     license: str = "Apache-2.0"
     url: str = ""
+    sha256: str | None = None
     files: dict[str, str] = Field(default_factory=dict)
+    file_sha256: dict[str, str] = Field(default_factory=dict)
     archive_type: Literal["tar.bz2", "raw", "hf_files"]
     extracted_dirname: str
 
@@ -56,6 +58,12 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
             "joiner.int8.onnx": f"{_GIPFORMER_HF_BASE}/joiner.int8.onnx",
             "tokens.txt": f"{_GIPFORMER_HF_BASE}/tokens.txt",
         },
+        file_sha256={
+            "encoder.int8.onnx": "77f296c1b90146325aa00184898945d67d6482c16d58ceca8f63b9df706607e9",
+            "decoder.int8.onnx": "6721f611ac4f95e4420ae274725db5fdf3cac875976fbabc46af3d646a79067e",
+            "joiner.int8.onnx": "fa4d84d347d0dc772b9dd040607146e3691d3009ce105cb10341a6571bcdf75a",
+            "tokens.txt": "f536d03c2e95ebd2930cf0abec88e823bd17d3c1933da7ae6a82db3b80605e15",
+        },
         archive_type="hf_files",
         extracted_dirname="gipformer1.5-68m-vi-streaming-int8",
     ),
@@ -70,6 +78,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
             "sherpa-onnx-zipformer-vi-30M-int8-2026-02-09.tar.bz2"
         ),
+        sha256="da8b637947091829d7ee9eda23da2a4ec7caa399233a3f4e34eb719fb2ea6b9b",
         archive_type="tar.bz2",
         extracted_dirname="sherpa-onnx-zipformer-vi-30M-int8-2026-02-09",
     ),
@@ -111,6 +120,7 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         url=(
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx"
         ),
+        sha256="6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396",
         archive_type="raw",
         extracted_dirname="silero_vad_v5.onnx",
     ),
@@ -205,23 +215,29 @@ def download_model_atomic(
     dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / spec.extracted_dirname
 
+    effective_sha = expected_sha256 or spec.sha256
+
     if spec.archive_type == "raw":
         if target.is_file():
             digest = sha256_file(target)
-            if expected_sha256 and digest != expected_sha256.lower():
-                raise ValueError(f"SHA-256 mismatch on cached {target}")
+            if effective_sha and digest != effective_sha.lower():
+                return target, _download_single_atomic(spec.url, target, effective_sha)
             return target, digest
-        return target, _download_single_atomic(spec.url, target, expected_sha256)
+        return target, _download_single_atomic(spec.url, target, effective_sha)
 
     if spec.archive_type == "hf_files":
         target.mkdir(parents=True, exist_ok=True)
         digests: list[str] = []
         for filename, file_url in spec.files.items():
             fpath = target / filename
+            pinned = spec.file_sha256.get(filename)
             if fpath.is_file():
-                digests.append(sha256_file(fpath))
+                digest = sha256_file(fpath)
+                if pinned and digest != pinned.lower():
+                    digest = _download_single_atomic(file_url, fpath, pinned)
+                digests.append(digest)
             else:
-                digests.append(_download_single_atomic(file_url, fpath))
+                digests.append(_download_single_atomic(file_url, fpath, pinned))
         combined = hashlib.sha256(":".join(digests).encode("utf-8")).hexdigest()
         return target, combined
 
@@ -237,8 +253,8 @@ def download_model_atomic(
             out_fh.flush()
             os.fsync(out_fh.fileno())
         digest = sha256_file(tmp_path)
-        if expected_sha256 and digest != expected_sha256.lower():
-            raise ValueError(f"SHA-256 mismatch for {model_key}: {digest} != {expected_sha256}")
+        if effective_sha and digest != effective_sha.lower():
+            raise ValueError(f"SHA-256 mismatch for {model_key}: {digest} != {effective_sha}")
         with tempfile.TemporaryDirectory(dir=dest_dir) as extract_tmp:
             ext_root = Path(extract_tmp)
             _safe_extract_tar_bz2(tmp_path, ext_root)

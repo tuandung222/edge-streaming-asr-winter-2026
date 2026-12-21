@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Process
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.EndpointRule
 import com.k2fsa.sherpa.onnx.FeatureConfig
@@ -26,6 +27,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +36,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AsrMode(val label: String) {
     TRUE_STREAMING_GIPFORMER("Gipformer 1.5 Streaming (68M INT8)"),
@@ -47,13 +51,15 @@ data class AsrUiState(
     val finalSegments: List<String> = emptyList(),
     val lastChunkMs: Double = 0.0,
     val rtf: Double = 0.0,
+    val droppedSamples: Long = 0L,
     val thermalStatus: Int = 0,
     val pageSizeBytes: Long = 0L,
 )
 
 /**
- * Coordinates 16 kHz AudioRecord capture off the Main Thread, lock-free C++20 ring buffering,
- * and sherpa-onnx v2.0.4 streaming recognition (True-Streaming Gipformer or VAD-Segmented).
+ * Coordinates 16 kHz AudioRecord capture via a true 2-coroutine lock-free SPSC pipeline:
+ * - Producer coroutine (Dispatchers.IO, URGENT_AUDIO): reads PCM16 and pushes into C++20 ring buffer.
+ * - Consumer coroutine (Dispatchers.Default): pops chunks and runs sherpa-onnx v2.0.4 inference.
  */
 class StreamingAsrController(
     private val modelsRoot: File,
@@ -71,6 +77,11 @@ class StreamingAsrController(
     )
     val uiState: StateFlow<AsrUiState> = _uiState.asStateFlow()
 
+    fun getModelsRoot(): File = modelsRoot
+    fun getGipformerDir(): File = File(modelsRoot, "gipformer1.5-68m-vi-streaming-int8")
+    fun getVi30mDir(): File = File(modelsRoot, "sherpa-onnx-zipformer-vi-30M-int8-2026-02-09")
+    fun getSileroVadFile(): File = File(modelsRoot, "silero_vad_v5.onnx")
+
     fun setMode(mode: AsrMode) {
         if (_uiState.value.isRecording) return
         _uiState.update { it.copy(mode = mode, statusText = "Đã chọn: ${mode.label}") }
@@ -83,10 +94,6 @@ class StreamingAsrController(
     fun updateStatus(message: String) {
         _uiState.update { it.copy(statusText = message) }
     }
-
-    fun getGipformerDir(): File = File(modelsRoot, "gipformer1.5-68m-vi-streaming-int8")
-    fun getVi30mDir(): File = File(modelsRoot, "sherpa-onnx-zipformer-vi-30M-int8-2026-02-09")
-    fun getSileroVadFile(): File = File(modelsRoot, "silero_vad_v5.onnx")
 
     private fun ensureOnlineRecognizer(modelDir: File): OnlineRecognizer = synchronized(modelLock) {
         onlineRecognizer?.let { return it }
@@ -183,174 +190,14 @@ class StreamingAsrController(
                     "AudioRecord initialization failed"
                 }
 
-                val pcm16 = ShortArray(CHUNK_SAMPLES)
-                val floatChunk = FloatArray(CHUNK_SAMPLES)
-                val popped = FloatArray(CHUNK_SAMPLES)
-                var totalAudioS = 0.0
-                var totalInferS = 0.0
-
+                ringBridge.reset()
                 if (mode == AsrMode.TRUE_STREAMING_GIPFORMER) {
-                    val dir = getGipformerDir()
-                    require(File(dir, "encoder.int8.onnx").isFile) {
-                        "Chưa tải model Gipformer INT8"
-                    }
-                    val rec = ensureOnlineRecognizer(dir)
-                    val stream = rec.createStream()
-                    _uiState.update {
-                        it.copy(
-                            isRecording = true,
-                            statusText = "Đang nghe (Gipformer 1.5 Streaming)...",
-                            partialText = "",
-                        )
-                    }
-                    recorder.startRecording()
-                    try {
-                        while (isActive) {
-                            val read = recorder.read(pcm16, 0, pcm16.size)
-                            if (read <= 0) continue
-                            for (i in 0 until read) {
-                                floatChunk[i] = pcm16[i] / 32768.0f
-                            }
-                            ringBridge.push(floatChunk, read)
-                            val n = ringBridge.pop(popped, read)
-                            if (n <= 0) continue
-
-                            val slice = if (n == popped.size) popped else popped.copyOf(n)
-                            val t0 = System.nanoTime()
-                            stream.acceptWaveform(slice, SAMPLE_RATE)
-                            while (rec.isReady(stream)) {
-                                rec.decode(stream)
-                            }
-                            val text = rec.getResult(stream).text.trim()
-                            val isEndpoint = rec.isEndpoint(stream)
-                            val inferMs = (System.nanoTime() - t0) / 1e6
-                            totalAudioS += n.toDouble() / SAMPLE_RATE
-                            totalInferS += inferMs / 1000.0
-                            val rtf = totalInferS / maxOf(totalAudioS, 1e-6)
-
-                            if (isEndpoint) {
-                                if (text.isNotEmpty()) {
-                                    _uiState.update {
-                                        it.copy(
-                                            finalSegments = it.finalSegments + text,
-                                            partialText = "",
-                                            lastChunkMs = inferMs,
-                                            rtf = rtf,
-                                        )
-                                    }
-                                }
-                                rec.reset(stream)
-                            } else {
-                                _uiState.update {
-                                    it.copy(partialText = text, lastChunkMs = inferMs, rtf = rtf)
-                                }
-                            }
-                        }
-                    } finally {
-                        // Append 1.0s tail silence so 640 ms chunk encoder flushes final words.
-                        val tail = FloatArray((SAMPLE_RATE * TAIL_PADDING_SEC).toInt())
-                        stream.acceptWaveform(tail, SAMPLE_RATE)
-                        stream.inputFinished()
-                        while (rec.isReady(stream)) {
-                            rec.decode(stream)
-                        }
-                        val tailText = rec.getResult(stream).text.trim()
-                        if (tailText.isNotEmpty()) {
-                            _uiState.update {
-                                it.copy(finalSegments = it.finalSegments + tailText, partialText = "")
-                            }
-                        }
-                        stream.release()
-                    }
+                    runTrueStreamingGipformer(recorder)
                 } else {
-                    val dir = getVi30mDir()
-                    val vadFile = getSileroVadFile()
-                    require(File(dir, "encoder.int8.onnx").isFile && vadFile.isFile) {
-                        "Chưa tải Zipformer Vi-30M hoặc Silero VAD v5"
-                    }
-                    val (rec, detector) = ensureOfflineWithVad(dir, vadFile)
-                    detector.reset()
-                    _uiState.update {
-                        it.copy(
-                            isRecording = true,
-                            statusText = "Đang nghe (Vi-30M + Silero VAD)...",
-                            partialText = "",
-                        )
-                    }
-                    recorder.startRecording()
-                    try {
-                        while (isActive) {
-                            val read = recorder.read(pcm16, 0, pcm16.size)
-                            if (read <= 0) continue
-                            for (i in 0 until read) {
-                                floatChunk[i] = pcm16[i] / 32768.0f
-                            }
-                            val slice = if (read == floatChunk.size) floatChunk else floatChunk.copyOf(read)
-                            val t0 = System.nanoTime()
-                            detector.acceptWaveform(slice)
-                            val finals = mutableListOf<String>()
-                            while (!detector.empty()) {
-                                val seg = detector.front()
-                                val stream = rec.createStream()
-                                try {
-                                    stream.acceptWaveform(seg.samples, SAMPLE_RATE)
-                                    rec.decode(stream)
-                                    val txt = rec.getResult(stream).text.trim()
-                                    if (txt.isNotEmpty()) finals.add(txt)
-                                } finally {
-                                    stream.release()
-                                }
-                                detector.pop()
-                            }
-                            val inferMs = (System.nanoTime() - t0) / 1e6
-                            totalAudioS += read.toDouble() / SAMPLE_RATE
-                            totalInferS += inferMs / 1000.0
-                            val rtf = totalInferS / maxOf(totalAudioS, 1e-6)
-                            if (finals.isNotEmpty()) {
-                                _uiState.update {
-                                    it.copy(
-                                        finalSegments = it.finalSegments + finals,
-                                        lastChunkMs = inferMs,
-                                        rtf = rtf,
-                                    )
-                                }
-                            } else {
-                                _uiState.update { it.copy(lastChunkMs = inferMs, rtf = rtf) }
-                            }
-                        }
-                    } finally {
-                        detector.flush()
-                        val flushedFinals = mutableListOf<String>()
-                        val tFlush0 = System.nanoTime()
-                        while (!detector.empty()) {
-                            val seg = detector.front()
-                            val stream = rec.createStream()
-                            try {
-                                stream.acceptWaveform(seg.samples, SAMPLE_RATE)
-                                rec.decode(stream)
-                                val txt = rec.getResult(stream).text.trim()
-                                if (txt.isNotEmpty()) flushedFinals.add(txt)
-                            } finally {
-                                stream.release()
-                            }
-                            detector.pop()
-                        }
-                        val flushMs = (System.nanoTime() - tFlush0) / 1e6
-                        if (flushedFinals.isNotEmpty()) {
-                            totalInferS += flushMs / 1000.0
-                            val rtf = totalInferS / maxOf(totalAudioS, 1e-6)
-                            _uiState.update {
-                                it.copy(
-                                    finalSegments = it.finalSegments + flushedFinals,
-                                    lastChunkMs = flushMs,
-                                    rtf = rtf,
-                                )
-                            }
-                        }
-                    }
+                    runVadSegmentedVi30m(recorder)
                 }
             } catch (_: CancellationException) {
-                // Normal stop.
+                // Normal stop requested by user or lifecycle guard.
             } catch (ex: Throwable) {
                 _uiState.update {
                     it.copy(statusText = "Lỗi: ${ex.message ?: ex.javaClass.simpleName}")
@@ -361,7 +208,273 @@ class StreamingAsrController(
                 } catch (_: IllegalStateException) {
                 }
                 recorder?.release()
-                _uiState.update { it.copy(isRecording = false) }
+                _uiState.update {
+                    it.copy(isRecording = false, droppedSamples = ringBridge.droppedSamples)
+                }
+            }
+        }
+    }
+
+    private suspend fun runTrueStreamingGipformer(recorder: AudioRecord) {
+        val dir = getGipformerDir()
+        require(File(dir, "encoder.int8.onnx").isFile) {
+            "Chưa tải model Gipformer INT8"
+        }
+        val rec = ensureOnlineRecognizer(dir)
+        val stream = rec.createStream()
+        _uiState.update {
+            it.copy(
+                isRecording = true,
+                statusText = "Đang nghe (Gipformer 1.5 Streaming)...",
+                partialText = "",
+                droppedSamples = 0L,
+            )
+        }
+        recorder.startRecording()
+
+        val signal = Channel<Unit>(Channel.CONFLATED)
+        val producerDone = AtomicBoolean(false)
+        var totalAudioS = 0.0
+        var totalInferS = 0.0
+
+        try {
+            coroutineScope {
+                val producer = launch(Dispatchers.IO) {
+                    try {
+                        try {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                        } catch (_: SecurityException) {
+                        }
+                        val pcm16 = ShortArray(CHUNK_SAMPLES)
+                        val floatChunk = FloatArray(CHUNK_SAMPLES)
+                        while (isActive) {
+                            val read = recorder.read(pcm16, 0, pcm16.size)
+                            if (read <= 0) continue
+                            for (i in 0 until read) {
+                                floatChunk[i] = pcm16[i] / 32768.0f
+                            }
+                            ringBridge.push(floatChunk, read)
+                            signal.trySend(Unit)
+                        }
+                    } finally {
+                        producerDone.set(true)
+                        signal.close()
+                    }
+                }
+
+                val consumer = launch(Dispatchers.Default) {
+                    val popped = FloatArray(CHUNK_SAMPLES)
+                    while (isActive) {
+                        val n = ringBridge.pop(popped, CHUNK_SAMPLES)
+                        if (n <= 0) {
+                            if (producerDone.get()) break
+                            val recv = signal.receiveCatching()
+                            if (recv.isClosed) break
+                            continue
+                        }
+                        val slice = if (n == popped.size) popped else popped.copyOf(n)
+                        val t0 = System.nanoTime()
+                        stream.acceptWaveform(slice, SAMPLE_RATE)
+                        while (rec.isReady(stream)) {
+                            rec.decode(stream)
+                        }
+                        val text = rec.getResult(stream).text.trim()
+                        val isEndpoint = rec.isEndpoint(stream)
+                        val inferMs = (System.nanoTime() - t0) / 1e6
+                        totalAudioS += n.toDouble() / SAMPLE_RATE
+                        totalInferS += inferMs / 1000.0
+                        val rtf = totalInferS / maxOf(totalAudioS, 1e-6)
+                        val drops = ringBridge.droppedSamples
+
+                        if (isEndpoint) {
+                            if (text.isNotEmpty()) {
+                                _uiState.update {
+                                    it.copy(
+                                        finalSegments = it.finalSegments + text,
+                                        partialText = "",
+                                        lastChunkMs = inferMs,
+                                        rtf = rtf,
+                                        droppedSamples = drops,
+                                    )
+                                }
+                            }
+                            rec.reset(stream)
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    partialText = text,
+                                    lastChunkMs = inferMs,
+                                    rtf = rtf,
+                                    droppedSamples = drops,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                producer.join()
+                consumer.join()
+            }
+        } finally {
+            // Append 1.0s tail silence so 640 ms chunk encoder flushes final words.
+            try {
+                val tFlush0 = System.nanoTime()
+                val tail = FloatArray((SAMPLE_RATE * TAIL_PADDING_SEC).toInt())
+                stream.acceptWaveform(tail, SAMPLE_RATE)
+                stream.inputFinished()
+                while (rec.isReady(stream)) {
+                    rec.decode(stream)
+                }
+                val tailText = rec.getResult(stream).text.trim()
+                val flushMs = (System.nanoTime() - tFlush0) / 1e6
+                if (tailText.isNotEmpty()) {
+                    totalInferS += flushMs / 1000.0
+                    val rtf = totalInferS / maxOf(totalAudioS, 1e-6)
+                    _uiState.update {
+                        it.copy(
+                            finalSegments = it.finalSegments + tailText,
+                            partialText = "",
+                            lastChunkMs = flushMs,
+                            rtf = rtf,
+                            droppedSamples = ringBridge.droppedSamples,
+                        )
+                    }
+                }
+            } finally {
+                stream.release()
+            }
+        }
+    }
+
+    private suspend fun runVadSegmentedVi30m(recorder: AudioRecord) {
+        val dir = getVi30mDir()
+        val vadFile = getSileroVadFile()
+        require(File(dir, "encoder.int8.onnx").isFile && vadFile.isFile) {
+            "Chưa tải Zipformer Vi-30M hoặc Silero VAD v5"
+        }
+        val (rec, detector) = ensureOfflineWithVad(dir, vadFile)
+        detector.reset()
+        _uiState.update {
+            it.copy(
+                isRecording = true,
+                statusText = "Đang nghe (Vi-30M + Silero VAD)...",
+                partialText = "",
+                droppedSamples = 0L,
+            )
+        }
+        recorder.startRecording()
+
+        val signal = Channel<Unit>(Channel.CONFLATED)
+        val producerDone = AtomicBoolean(false)
+        var totalAudioS = 0.0
+        var totalInferS = 0.0
+
+        try {
+            coroutineScope {
+                val producer = launch(Dispatchers.IO) {
+                    try {
+                        try {
+                            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                        } catch (_: SecurityException) {
+                        }
+                        val pcm16 = ShortArray(CHUNK_SAMPLES)
+                        val floatChunk = FloatArray(CHUNK_SAMPLES)
+                        while (isActive) {
+                            val read = recorder.read(pcm16, 0, pcm16.size)
+                            if (read <= 0) continue
+                            for (i in 0 until read) {
+                                floatChunk[i] = pcm16[i] / 32768.0f
+                            }
+                            ringBridge.push(floatChunk, read)
+                            signal.trySend(Unit)
+                        }
+                    } finally {
+                        producerDone.set(true)
+                        signal.close()
+                    }
+                }
+
+                val consumer = launch(Dispatchers.Default) {
+                    val popped = FloatArray(CHUNK_SAMPLES)
+                    while (isActive) {
+                        val n = ringBridge.pop(popped, CHUNK_SAMPLES)
+                        if (n <= 0) {
+                            if (producerDone.get()) break
+                            val recv = signal.receiveCatching()
+                            if (recv.isClosed) break
+                            continue
+                        }
+                        val slice = if (n == popped.size) popped else popped.copyOf(n)
+                        val t0 = System.nanoTime()
+                        detector.acceptWaveform(slice)
+                        val finals = mutableListOf<String>()
+                        while (!detector.empty()) {
+                            val seg = detector.front()
+                            val stream = rec.createStream()
+                            try {
+                                stream.acceptWaveform(seg.samples, SAMPLE_RATE)
+                                rec.decode(stream)
+                                val txt = rec.getResult(stream).text.trim()
+                                if (txt.isNotEmpty()) finals.add(txt)
+                            } finally {
+                                stream.release()
+                            }
+                            detector.pop()
+                        }
+                        val inferMs = (System.nanoTime() - t0) / 1e6
+                        totalAudioS += n.toDouble() / SAMPLE_RATE
+                        totalInferS += inferMs / 1000.0
+                        val rtf = totalInferS / maxOf(totalAudioS, 1e-6)
+                        val drops = ringBridge.droppedSamples
+                        if (finals.isNotEmpty()) {
+                            _uiState.update {
+                                it.copy(
+                                    finalSegments = it.finalSegments + finals,
+                                    lastChunkMs = inferMs,
+                                    rtf = rtf,
+                                    droppedSamples = drops,
+                                )
+                            }
+                        } else {
+                            _uiState.update {
+                                it.copy(lastChunkMs = inferMs, rtf = rtf, droppedSamples = drops)
+                            }
+                        }
+                    }
+                }
+
+                producer.join()
+                consumer.join()
+            }
+        } finally {
+            detector.flush()
+            val flushedFinals = mutableListOf<String>()
+            val tFlush0 = System.nanoTime()
+            while (!detector.empty()) {
+                val seg = detector.front()
+                val stream = rec.createStream()
+                try {
+                    stream.acceptWaveform(seg.samples, SAMPLE_RATE)
+                    rec.decode(stream)
+                    val txt = rec.getResult(stream).text.trim()
+                    if (txt.isNotEmpty()) flushedFinals.add(txt)
+                } finally {
+                    stream.release()
+                }
+                detector.pop()
+            }
+            val flushMs = (System.nanoTime() - tFlush0) / 1e6
+            if (flushedFinals.isNotEmpty()) {
+                totalInferS += flushMs / 1000.0
+                val rtf = totalInferS / maxOf(totalAudioS, 1e-6)
+                _uiState.update {
+                    it.copy(
+                        finalSegments = it.finalSegments + flushedFinals,
+                        lastChunkMs = flushMs,
+                        rtf = rtf,
+                        droppedSamples = ringBridge.droppedSamples,
+                    )
+                }
             }
         }
     }

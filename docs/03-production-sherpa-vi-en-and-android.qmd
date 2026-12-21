@@ -102,19 +102,29 @@ with tempfile.TemporaryDirectory() as tmp:
 ```{mermaid}
 flowchart TB
     UI["Jetpack Compose UI<br/>(MainActivity.kt · HUD RTF/Latency/Page)"] --> CTRL["StreamingAsrController.kt<br/>(Dispatchers.IO · StateFlow)"]
-    CTRL --> REC["AudioRecord 16 kHz PCM16<br/>(chunk 100 ms = 1,600 mẫu)"]
-    REC --> JNI["NativeAudioRingBridge.kt<br/>(DirectByteBuffer -> C++20 SPSC Ring)"]
-    JNI --> SH["sherpa-onnx-2.0.4.aar<br/>(OnlineRecognizer / OfflineRecognizer + Vad)"]
+    CTRL --> REC["AudioRecord 16 kHz PCM16<br/>(Producer Dispatchers.IO · URGENT_AUDIO)"]
+    REC --> JNI["NativeAudioRingBridge.kt<br/>(2 DirectByteBuffers · lock-free C++20 SPSC)"]
+    JNI --> SH["sherpa-onnx-2.0.4.aar<br/>(Consumer Dispatchers.Default · Online/Offline+Vad)"]
     GUARD["ThermalMemoryGuard.kt<br/>(API 34+ TRIM_MEMORY_BACKGROUND)"] -.->|"Unload khi nền/quá nhiệt"| CTRL
-    DL["ModelDeliveryManager.kt<br/>(SHA-256 · fsync · ATOMIC_MOVE)"] -.->|"Tải Gipformer INT8"| CTRL
+    DL["ModelDeliveryManager.kt<br/>(Pinned SHA-256 · Gipformer & Vi-30M+VAD)"] -.->|"Tải nguyên tử + giải nén an toàn"| CTRL
 ```
 
 ### Bốn chi tiết kỹ thuật bắt buộc trong `android/`
 
 1. **`sherpa-onnx-2.0.4.aar` & `16 KB` page size:** Bản `v2.0.4` nâng cấp ONNX Runtime lên dòng `1.28.x`, kết hợp với `ndkVersion = "27.2.12479018"`, `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `-Wl,-z,max-page-size=16384`, và `useLegacyPackaging = false`. Trong CI (`build-android-apk.yml`), workflow giải nén **mọi file `lib/arm64-v8a/*.so`** trong `app-debug.apk` và chạy `llvm-readelf -lW` để chặn ngay nếu bất kỳ phân đoạn `LOAD` nào dưới `0x4000`.
-2. **Tái sử dụng lõi C++20 duy nhất:** `android/app/src/main/cpp/CMakeLists.txt` include trực tiếp `native/include/edge_asr/ring_buffer.hpp` — macOS, Linux và Android cùng dùng một cài đặt lock-free ring buffer.
-3. **Vòng đời Android 14/15+ đúng chuẩn:** `ThermalMemoryGuard.kt` đăng ký `registerComponentCallbacks(this)`, **không** giải phóng model ở `TRIM_MEMORY_UI_HIDDEN (20)`, chỉ unload ở `TRIM_MEMORY_BACKGROUND (40)` hoặc `THERMAL_STATUS >= CRITICAL`.
-4. **R8 / ProGuard an toàn:** `proguard-rules.pro` giữ nguyên `native <methods>` cho cả `dev.tuandung222.edgeasr.**` lẫn `com.k2fsa.sherpa.onnx.**` — và CI biên dịch cả **`assembleDebug` lẫn `assembleRelease`** để chứng minh cấu hình minify chạy sạch.
+2. **Pipeline 2 coroutine SPSC lock-free thật:** `StreamingAsrController.kt` tách rõ **producer** (`Dispatchers.IO`, ưu tiên `THREAD_PRIORITY_URGENT_AUDIO`, chỉ đọc `AudioRecord` → `ringBridge.push()`) và **consumer** (`Dispatchers.Default`, chỉ `ringBridge.pop()` → `sherpa-onnx`) qua 2 vùng nhớ `DirectByteBuffer` tách biệt (`pushScratch` / `popScratch`) cùng một lõi `ring_buffer.hpp` C++20 dùng chung cho macOS, Linux và Android — hiển thị trực tiếp `Drops` trên HUD.
+3. **Tải nguyên tử có ghim `SHA-256` cho cả 2 chế độ:** `ModelDeliveryManager.kt` ghim cứng chữ ký **`SHA-256` thật** (lấy từ Hugging Face LFS & GitHub Releases) cho cả 4 tệp `Gipformer 1.5`, `silero_vad_v5.onnx`, và gói nén `vi-zipformer-30m-int8.tar.bz2`, tự động xử lý chuyển hướng chéo host HTTPS và giải nén `.tar.bz2` an toàn (chặn path traversal).
+4. **Vòng đời Android 14/15+ & R8 an toàn:** `ThermalMemoryGuard.kt` chỉ giải phóng model ở `TRIM_MEMORY_BACKGROUND (40)` hoặc `THERMAL_STATUS >= CRITICAL` (chờ `cancelAndJoin()` trước khi `release()` native memory). `proguard-rules.pro` giữ nguyên `native <methods>` cho `dev.tuandung222.edgeasr.**` và `com.k2fsa.sherpa.onnx.**`, và CI biên dịch cả **`assembleDebug` lẫn `assembleRelease`** (minify + shrinkResources).
+
+### Phạm vi kiểm chứng thực tế (minh bạch)
+
+| Hạng mục | Trạng thái kiểm chứng | Môi trường |
+| --- | --- | --- |
+| Nhận dạng tiếng Việt thật (`Gipformer 1.5` & `Vi-30M + Silero VAD`) | **Đã chạy live thành công** (3 file WAV tiếng Việt) | macOS Apple Silicon (CPU) |
+| Track B (`Causal Fbank`, Stateful ONNX, `INT8`, Decoders) | **Đã chạy & pass 18/18 pytest** | macOS & Ubuntu Linux CI |
+| Lõi C++20 `edge_asr_cli` (2 luồng `std::thread` SPSC + CTC) | **Đã biên dịch & pass** (`drops=0`) | macOS & Ubuntu Linux CI |
+| Android APK (`Debug` + `Release` + R8 + `llvm-readelf` 16 KB) | **Đã biên dịch & kiểm chứng 16 KB** | GitHub Actions (`ubuntu-latest`) |
+| Thu microphone thật & hạ xung nhiệt kéo dài trên máy Android | **Cần người học tự test** trên máy thật / AVD | Thiết bị ARM64 vật lý |
 
 ### Quy trình build & kiểm thử APK bằng `adb` trên thiết bị Android thật
 

@@ -15,18 +15,18 @@ subtitle: "Kiểm chứng Streaming Fbank, Stateful ONNX INT8, RTF & Android 16 
 
 | Mô hình | Kích thước | Tỷ lệ nén | Cosine | KL Div | Top-1 | CTC Exact | Max Cache Drift | Chunk p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `streaming_dyn_uint8` | 42.65 KB | 2.26× | 0.99990 | 0.00003 | 100.00% | 100.00% | 0.45705 | 0.022 ms |
-| `streaming_static_qdq` | 37.41 KB | 2.58× | 0.99964 | 0.00022 | 100.00% | 100.00% | 0.69187 | 0.040 ms |
+| `streaming_dyn_uint8` | 42.65 KB | 2.26× | 0.99990 | 0.00003 | 100.00% | 100.00% | 0.45705 | 0.021 ms |
+| `streaming_static_qdq` | 37.41 KB | 2.58× | 0.99964 | 0.00022 | 100.00% | 100.00% | 0.69187 | 0.037 ms |
 
 ## 2. Chỉ số hiệu năng Streaming trên CPU runner (mô hình tự xây, chunk 40 ms)
 
 | Chỉ số | Giá trị |
 | --- | ---: |
 | Tổng thời lượng âm thanh | `9.520 s` (`240` chunks) |
-| Tổng thời gian suy luận | `0.0039 s` |
-| **RTF** (Real-Time Factor) | **`0.00041`** |
-| Chunk latency `p50 / p95 / p99` | `0.016 / 0.018 / 0.024 ms` |
-| Peak RSS tiến trình | `114.38 MiB` |
+| Tổng thời gian suy luận | `0.0038 s` |
+| **RTF** (Real-Time Factor) | **`0.00040`** |
+| Chunk latency `p50 / p95 / p99` | `0.015 / 0.016 / 0.023 ms` |
+| Peak RSS tiến trình | `118.00 MiB` |
 
 *(Ghi chú: số đo trên CPU runner dùng để phát hiện suy giảm hiệu năng tương đối,
 không thay thế cho số đo nhiệt độ và pin trên điện thoại Android thật.)*

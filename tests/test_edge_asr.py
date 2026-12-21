@@ -185,6 +185,10 @@ def test_model_registry_includes_gipformer_and_sha256(tmp_path: Path) -> None:
     spec = MODEL_REGISTRY["gipformer1.5-68m-vi-streaming-int8"]
     assert spec.mode == "true_streaming" and spec.archive_type == "hf_files"
     assert len(spec.files) == 4
+    assert set(spec.file_sha256) == set(spec.files)
+    assert all(len(h) == 64 for h in spec.file_sha256.values())
+    assert len(MODEL_REGISTRY["vi-zipformer-30m-int8"].sha256 or "") == 64
+    assert len(MODEL_REGISTRY["silero-vad-v5"].sha256 or "") == 64
     f = tmp_path / "x.bin"
     f.write_bytes(b"abc")
     assert len(sha256_file(f)) == 64
