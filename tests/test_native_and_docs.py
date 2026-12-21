@@ -49,6 +49,79 @@ def test_native_cpp20_cli_builds_and_passes(tmp_path: Path) -> None:
     assert "drops=0" in res.stdout
     assert "ctc_ok=1" in res.stdout
 
+    # Load and exercise the real C ABI shared library via Python ctypes (FFI).
+    import ctypes
+
+    lib_name = "libedge_asr_capi.dylib" if os.uname().sysname == "Darwin" else "libedge_asr_capi.so"
+    lib_path = build_dir / lib_name
+    assert lib_path.is_file(), f"Missing C ABI shared library: {lib_path}"
+    lib = ctypes.CDLL(str(lib_path))
+
+    lib.edge_asr_page_size_bytes.restype = ctypes.c_int64
+    assert lib.edge_asr_page_size_bytes() >= 4096
+
+    lib.edge_asr_ring_create.argtypes = [ctypes.c_size_t]
+    lib.edge_asr_ring_create.restype = ctypes.c_void_p
+    lib.edge_asr_ring_destroy.argtypes = [ctypes.c_void_p]
+    lib.edge_asr_ring_push.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_size_t,
+    ]
+    lib.edge_asr_ring_push.restype = ctypes.c_size_t
+    lib.edge_asr_ring_pop.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_size_t,
+    ]
+    lib.edge_asr_ring_pop.restype = ctypes.c_size_t
+    lib.edge_asr_ring_dropped.argtypes = [ctypes.c_void_p]
+    lib.edge_asr_ring_dropped.restype = ctypes.c_uint64
+
+    ring = lib.edge_asr_ring_create(8)
+    assert ring
+    try:
+        tx = (ctypes.c_float * 5)(1.0, 2.0, 3.0, 4.0, 5.0)
+        rx = (ctypes.c_float * 5)()
+        assert lib.edge_asr_ring_push(ring, tx, 5) == 5
+        assert lib.edge_asr_ring_pop(ring, rx, 3) == 3
+        assert list(rx)[:3] == [1.0, 2.0, 3.0]
+        assert lib.edge_asr_ring_push(ring, tx, 5) == 5
+        assert lib.edge_asr_ring_dropped(ring) == 0
+    finally:
+        lib.edge_asr_ring_destroy(ring)
+
+    lib.edge_asr_ctc_create.argtypes = [ctypes.c_int32]
+    lib.edge_asr_ctc_create.restype = ctypes.c_void_p
+    lib.edge_asr_ctc_destroy.argtypes = [ctypes.c_void_p]
+    lib.edge_asr_ctc_decode_chunk.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_size_t,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.c_size_t,
+    ]
+    lib.edge_asr_ctc_decode_chunk.restype = ctypes.c_size_t
+
+    ctc = lib.edge_asr_ctc_create(0)
+    assert ctc
+    try:
+        # Cross-chunk sequence: [1,1] | [0,1] | [2,2] -> [1,1,2]
+        seq = [1, 1, 0, 1, 2, 2]
+        logits = (ctypes.c_float * (6 * 4))(*([-2.0] * 24))
+        for t, tok in enumerate(seq):
+            logits[t * 4 + tok] = 5.0
+        out_buf = (ctypes.c_int32 * 8)()
+        emitted: list[int] = []
+        for s in (0, 2, 4):
+            ptr = ctypes.cast(ctypes.byref(logits, s * 4 * 4), ctypes.POINTER(ctypes.c_float))
+            n = lib.edge_asr_ctc_decode_chunk(ctc, ptr, 2, 4, out_buf, 8)
+            emitted.extend(list(out_buf)[:n])
+        assert emitted == [1, 1, 2]
+    finally:
+        lib.edge_asr_ctc_destroy(ctc)
+
 
 def test_quarto_config_and_workflows_valid() -> None:
     root = get_project_root()
@@ -76,6 +149,8 @@ def test_no_leaks_and_vietnamese_prose_hygiene() -> None:
         + sorted((root / "scripts").glob("*.py"))
         + sorted((root / "native").rglob("*.*"))
         + sorted(p for p in (root / "android").rglob("*") if p.is_file())
+        + sorted(p for p in (root / "deploy").rglob("*") if p.is_file())
+        + sorted(p for p in (root / "assets").rglob("*") if p.is_file())
     )
     banned = [
         "zero-slop",

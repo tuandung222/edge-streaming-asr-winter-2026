@@ -1,0 +1,18 @@
+[Unit]
+Description=Edge Streaming ASR Local Daemon (WebSocket + HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/edge-streaming-asr
+ExecStart=/usr/local/bin/uv run --with sherpa-onnx --with sherpa-onnx-core edge-asr serve --host 127.0.0.1 --port 8765 --backend sherpa --model gipformer1.5-68m-vi-streaming-int8 --models-dir /opt/edge-streaming-asr/models --max-streams 4
+Restart=on-failure
+RestartSec=3
+MemoryMax=512M
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

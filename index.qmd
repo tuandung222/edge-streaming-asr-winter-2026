@@ -15,6 +15,7 @@ Thay vì chỉ làm một script gọi API đóng sẵn, repo **`edge-streaming-
 ## Kiến trúc tổng thể đa nền tảng
 
 ```{mermaid}
+%%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart LR
     classDef audio fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
@@ -46,9 +47,14 @@ flowchart LR
     MIC --> RB --> MEL --> ENC --> DEC --> UI
     RB -.-> VAD -.-> ENC
     DEC --> GATE
+
+    style IN fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style DSP fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style ASR fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style OUT fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
-## Lộ trình 4 bài chuyên sâu
+## Lộ trình 5 bài chuyên sâu
 
 | Tài liệu | Nội dung cốt lõi | Thực hành / Kiểm chứng |
 | --- | --- | --- |
@@ -56,6 +62,7 @@ flowchart LR
 | [02 — Stateful ONNX, INT8 & C++20](docs/02-from-scratch-stateful-onnx-and-cpp.qmd) | `conv_cache` + rolling KV-cache, INT8 QDQ cache drift, CTC/RNN-T decoders, SPSC ring buffer C++20 | `labs/lab01_from_scratch_streaming_and_quant.py` |
 | [03 — Gipformer 1.5, Sherpa-ONNX & Android](docs/03-production-sherpa-vi-en-and-android.qmd) | Đánh giá & chạy thật **`ggroup-ai-lab/gipformer`**, so sánh 4 model, Kotlin + Compose + NDK 16 KB | `labs/lab02_production_sherpa_vi_benchmark.py` |
 | [04 — Benchmark & Release Gate](docs/04-benchmarking-and-release-gate.qmd) | RTF, `p50/p95/p99`, Peak RSS macOS vs Linux, WER/CER tiếng Việt NFC, pipeline fail-closed | [Báo cáo Release Gate tự động](reports/latest-release-gate.qmd) |
+| [05 — Benchmark Harness & ASR Service / SDK](docs/05-benchmarking-suite-and-asr-service.qmd) | `manifest.jsonl`, Partial Flicker, Sweep/Concurrency, WebSocket Daemon, C ABI FFI & Android `ForegroundService` | `edge-asr benchmark` · `edge-asr serve` · `deploy/` |
 
 ## Khóa học đồng bộ (`winter-2026` — `tuandung222`)
 

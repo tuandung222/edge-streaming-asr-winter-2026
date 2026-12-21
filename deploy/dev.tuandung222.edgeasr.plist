@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.tuandung222.edgeasr</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/uv</string>
+    <string>run</string>
+    <string>--with</string>
+    <string>sherpa-onnx</string>
+    <string>--with</string>
+    <string>sherpa-onnx-core</string>
+    <string>edge-asr</string>
+    <string>serve</string>
+    <string>--host</string>
+    <string>127.0.0.1</string>
+    <string>--port</string>
+    <string>8765</string>
+    <string>--backend</string>
+    <string>sherpa</string>
+    <string>--model</string>
+    <string>gipformer1.5-68m-vi-streaming-int8</string>
+    <string>--models-dir</string>
+    <string>models</string>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>KeepAlive</key>
+  <true/>
+</dict>
+</plist>

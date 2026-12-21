@@ -29,6 +29,7 @@ Một hệ thống Streaming ASR trên thiết bị biên có thể có `RTF tru
 :::
 
 ```{mermaid}
+%%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart LR
     classDef dsp fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
@@ -49,6 +50,9 @@ flowchart LR
     end
 
     MEL --> ONNX --> Q --> RTF --> AUD --> GATE
+
+    style P1 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style P2 fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
 ### Bảng ngân sách độ trễ tham chiếu (`160 ms` vs `640 ms` chunk)
@@ -226,6 +230,8 @@ Số đo `RTF` và `chunk p95` trên runner GitHub Actions (macOS/Linux) dùng �
 </details>
 
 ## 5. Tài liệu tham khảo
+
+**Bước tiếp theo:** Mở **[05 — Benchmark Harness & Đóng gói Service / SDK](05-benchmarking-suite-and-asr-service.qmd)** để xây dựng bộ benchmark quét tham số (`Partial Flicker`, `Concurrency`) và đóng gói Streaming ASR thành Local WebSocket Daemon, C ABI Library và Android `ForegroundService`.
 
 - `k2-fsa/sherpa-onnx` — *Benchmarking RTF & Streaming Metrics*.
 - `ggroup-ai-lab/gipformer` — *Vietnamese ASR Normalization & Multi-Domain WER Protocol*.

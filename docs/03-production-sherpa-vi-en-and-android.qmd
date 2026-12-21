@@ -166,6 +166,7 @@ with tempfile.TemporaryDirectory() as tmp:
 ## 4. Kiến trúc ứng dụng Android thật (`android/`) & Chuẩn `16 KB`
 
 ```{mermaid}
+%%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart TB
     classDef ui fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
@@ -192,6 +193,9 @@ flowchart TB
     CTRL --> REC --> JNI --> SH --> CTRL
     GUARD -.->|"Unload khi nền/quá nhiệt"| CTRL
     DL -.->|"Tải nguyên tử + giải nén an toàn"| CTRL
+
+    style SPSC fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style OPS fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
 ### Bốn chi tiết kỹ thuật bắt buộc trong `android/`

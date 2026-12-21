@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <title>Edge Streaming ASR — Web Client Demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #0f172a; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
+    input { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; }
+    button { padding: 8px 14px; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { background: #94a3b8; cursor: default; }
+    #out { border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; min-height: 150px; background: #f8fafc; line-height: 1.6; }
+    .partial { color: #2563eb; font-style: italic; }
+  </style>
+</head>
+<body>
+  <h2>Edge Streaming ASR — Local WebSocket Client</h2>
+  <div class="row">
+    <input id="url" value="ws://127.0.0.1:8765/v1/asr/stream" style="flex:1; min-width:260px" />
+    <input id="token" placeholder="Bearer token (tùy chọn)" style="width:190px" />
+    <button id="start">Bắt đầu</button>
+    <button id="stop" disabled>Dừng</button>
+  </div>
+  <div id="status" style="font-size:0.86rem; color:#475569; margin-bottom:8px;">Sẵn sàng</div>
+  <div id="out"><div id="finals"></div><div id="partial" class="partial"></div></div>
+
+  <script>
+    let ws = null, ctx = null, src = null, proc = null, stream = null;
+    const statusEl = document.getElementById("status");
+    const finalsEl = document.getElementById("finals");
+    const partialEl = document.getElementById("partial");
+    const startBtn = document.getElementById("start");
+    const stopBtn = document.getElementById("stop");
+
+    function floatToPcm16(input) {
+      const buf = new ArrayBuffer(input.length * 2);
+      const view = new DataView(buf);
+      for (let i = 0; i < input.length; i++) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+      return buf;
+    }
+
+    startBtn.onclick = async () => {
+      const rawUrl = document.getElementById("url").value.trim();
+      const tok = document.getElementById("token").value.trim();
+      const wsUrl = tok ? `${rawUrl}?token=${encodeURIComponent(tok)}` : rawUrl;
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = (ev) => {
+        const d = JSON.parse(ev.data);
+        if (d.type === "ready") statusEl.textContent = `Đã kết nối: ${d.model_key} (${d.backend})`;
+        if (d.type === "partial") partialEl.textContent = "... " + d.text;
+        if (d.type === "final") {
+          const p = document.createElement("div");
+          p.textContent = "• " + d.text;
+          finalsEl.appendChild(p);
+          partialEl.textContent = "";
+        }
+        if (d.type === "summary") {
+          statusEl.textContent = `Xong | RTF=${d.summary.rtf} | p95=${d.summary.chunk_p95_ms} ms`;
+        }
+      };
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      ctx = new AudioContext({ sampleRate: 16000 });
+      src = ctx.createMediaStreamSource(stream);
+      proc = ctx.createScriptProcessor(2048, 1, 1);
+      proc.onaudioprocess = (e) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(floatToPcm16(e.inputBuffer.getChannelData(0)));
+        }
+      };
+      src.connect(proc);
+      proc.connect(ctx.destination);
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+    };
+
+    stopBtn.onclick = () => {
+      if (proc) proc.disconnect();
+      if (src) src.disconnect();
+      if (ctx) ctx.close();
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ action: "eof" }));
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    };
+  </script>
+</body>
+</html>

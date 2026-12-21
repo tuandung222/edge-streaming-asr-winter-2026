@@ -1,0 +1,249 @@
+---
+title: "05 — Benchmark Harness & Đóng gói Streaming ASR thành Service / SDK"
+subtitle: "Manifest JSONL, Partial Flicker, Sweep/Concurrency, Local WebSocket Daemon, C ABI FFI & Android ForegroundService"
+---
+
+> **Trình độ** thực hành nâng cao · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Bài 01](01-streaming-asr-architecture.qmd)–[04](04-benchmarking-and-release-gate.qmd) · **Mã nguồn lõi** `src/edge_asr/benchmark.py`, `src/edge_asr/service.py`, `src/edge_asr/client.py`, `native/include/edge_asr/c_api.h`, `android/.../StreamingAsrService.kt`
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Vận hành **Benchmark Harness hoàn chỉnh (`edge-asr benchmark`)**: nạp `manifest.jsonl`, đo **cold-start `load_ms`**, **Corpus WER/CER (`S/D/I`)**, **`Partial Flicker / Revision Rate`**, quét tham số (`chunk_ms × threads × decoding`), và **throughput khi chạy đồng thời nhiều stream**.
+- Thiết kế và triển khai **3 bề mặt đóng gói dùng chung 1 lõi ASR** để mọi loại ứng dụng đều gọi được: **Local WebSocket/HTTP Daemon**, **Embeddable C ABI (`libedge_asr_capi`)**, và **Android `ForegroundService` (`microphone`, API 34+)**.
+- Hiểu rõ cơ chế **chia sẻ trọng số (`Recognizer`) — cô lập trạng thái (`Stream`)**, giới hạn **`max_concurrent_streams` (`HTTP 429`)** và **bảo mật mặc định `127.0.0.1` + Bearer token**.
+:::
+
+## 1. Kiến trúc 3 bề mặt tích hợp dùng chung một lõi ASR
+
+Một sai lầm phổ biến là mỗi ứng dụng (Web, desktop, Python voice agent, app mobile) lại tự nạp một bản mô hình ~69 MiB riêng lẻ — vừa tốn RAM, vừa nhân đôi chi phí bảo trì. Cách làm chuẩn trong thực tế là đặt **1 lõi suy luận** ở trung tâm và mở đúng bề mặt phù hợp với từng loại client:
+
+```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
+flowchart LR
+    classDef client fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    classDef proto fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#92400E
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef os fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
+
+    subgraph APPS["Ứng dụng gọi ASR"]
+        WEB["Web Browser / Electron / Tauri<br/>(deploy/web_client_demo.html)"]:::client
+        PY["Python Voice Agent / LLM<br/>(edge_asr.client SDK)"]:::client
+        NAT["Swift / Rust / Go / Flutter<br/>(FFI In-Process)"]:::client
+        AND["Android Apps / Background Mic<br/>(LocalBinder API 34+)"]:::client
+    end
+
+    subgraph SURF["3 Bề mặt đóng gói"]
+        WS["1. Local Daemon (127.0.0.1:8765)<br/>WS /v1/asr/stream + HTTP /v1/asr/transcribe"]:::proto
+        CAPI["2. C ABI Shared Library<br/>libedge_asr_capi.dylib / .so (c_api.h)"]:::proto
+        FGS["3. Android ForegroundService<br/>StreamingAsrService.kt (microphone)"]:::proto
+    end
+
+    subgraph CORE["Lõi dùng chung (Share Weights, Isolate Stream)"]
+        SH["Shared Recognizer / ONNX<br/>(nạp 1 lần trong RAM)"]:::core
+        ST["Per-Client Stream / Cache<br/>(ring_buffer.hpp + OnlineStream)"]:::os
+    end
+
+    WEB & PY --> WS --> SH
+    NAT --> CAPI --> ST
+    AND --> FGS --> SH
+    SH --> ST
+
+    style APPS fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style SURF fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style CORE fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+```
+
+### Bảng chọn bề mặt đóng gói theo bài toán
+
+| Bề mặt | Giao thức | Chi phí gọi | RAM mô hình | Khi nào chọn? |
+| --- | --- | :---: | :---: | --- |
+| **Local WebSocket/HTTP Daemon** | `ws://127.0.0.1:8765/v1/asr/stream` + `POST /v1/asr/transcribe` | `~0.5–2 ms` IPC | **1 bản chung** | Web/Electron, Voice Agent, Node/Go/Python microservice |
+| **C ABI Shared Library** | `extern "C"` opaque handle (`c_api.h`) | **Zero network** | In-process | Swift, Rust, Go (`cgo`), Flutter (`dart:ffi`), Python `ctypes` |
+| **Android `ForegroundService`** | `LocalBinder` (`foregroundServiceType="microphone"`) | In-process | **1 bản chung** | App ghi âm nền khi tắt màn hình hoặc nhiều màn hình Compose dùng chung |
+
+## 2. Benchmark Harness: Đo đủ UX, hiệu năng & thông lượng
+
+Ngoài `RTF` và `WER/CER` chuẩn NFC, một bộ benchmark Streaming ASR nghiêm túc phải đo thêm **`Partial Flicker / Revision Rate`** — tỷ lệ số lần phụ đề tạm (`partial`) **sửa hoặc rút lại từ đã hiện** trước khi chốt `final`. Hai mô hình có cùng `WER = 12%` nhưng mô hình có `flicker_rate = 0.05` dễ đọc hơn hẳn mô hình `flicker_rate = 0.45`.
+
+### 2.1 Chạy Grid Sweep & Concurrency Benchmark (kèm biểu đồ Pareto)
+
+```{python}
+import tempfile
+from pathlib import Path
+import matplotlib.pyplot as plt
+import matplotlib.image as mpimg
+from edge_asr.benchmark import compute_partial_stability, run_benchmark_suite
+from edge_asr.runtime_sherpa import TranscriptEvent
+
+# 1. Minh họa đo Partial Flicker trên chuỗi phụ đề ổn định vs nhấp nháy
+monotonic = [
+    TranscriptEvent(text="tôi muốn", is_final=False, timestamp_s=0.8, infer_ms=10.0),
+    TranscriptEvent(text="tôi muốn đặt", is_final=False, timestamp_s=1.4, infer_ms=10.0),
+    TranscriptEvent(text="tôi muốn đặt lịch", is_final=False, timestamp_s=2.0, infer_ms=10.0),
+    TranscriptEvent(text="tôi muốn đặt lịch", is_final=True, timestamp_s=2.6, infer_ms=12.0),
+]
+flickering = [
+    TranscriptEvent(text="tôi muốn", is_final=False, timestamp_s=0.8, infer_ms=10.0),
+    TranscriptEvent(text="tối muộn đặt", is_final=False, timestamp_s=1.4, infer_ms=10.0),
+    TranscriptEvent(text="tôi muốn đặt lịch", is_final=False, timestamp_s=2.0, infer_ms=10.0),
+    TranscriptEvent(text="tôi muốn đặt lịch", is_final=True, timestamp_s=2.6, infer_ms=12.0),
+]
+print("Monotonic stability :", compute_partial_stability(monotonic))
+print("Flickering stability:", compute_partial_stability(flickering))
+
+# 2. Chạy thật Grid Sweep (chunk_ms x threads) + Concurrency (1, 2, 4 streams) trên Track B
+with tempfile.TemporaryDirectory() as tmp:
+    td = Path(tmp)
+    png_path = td / "pareto.png"
+    report = run_benchmark_suite(
+        backend="track_b",
+        model_key="track_b_stateful_onnx",
+        chunk_ms_list=[40, 80, 160, 320],
+        threads_list=[1, 2],
+        concurrency_list=[1, 2, 4],
+        output_dir=td / "out",
+        plot_path=png_path,
+    )
+    print(f"\nTổng số cấu hình đo: {len(report.results)}")
+    for r in report.results[:6]:
+        print(
+            f"  chunk={r.chunk_ms:>3}ms | th={r.num_threads} | conc={r.concurrency} "
+            f"| rtf={r.rtf_mean:.5f} | p95={r.chunk_p95_ms:.3f}ms | tp={r.throughput_x_realtime:.1f}x"
+        )
+    img = mpimg.imread(png_path)
+
+fig, ax = plt.subplots(figsize=(10.2, 4.35))
+ax.imshow(img)
+ax.axis("off")
+fig.tight_layout(pad=0)
+plt.show()
+```
+
+### Chạy benchmark thật với `Gipformer 1.5` trên `manifest.jsonl`
+
+```bash
+# Tạo file manifest.jsonl (mỗi dòng 1 câu WAV 16 kHz + transcript chuẩn):
+# {"wav": "models/gipformer_audio1.wav", "ref": "lại được điều chỉnh tăng từ khoảng hai phẩy năm phần trăm lên hai phẩy bảy phần trăm"}
+uv run --with sherpa-onnx --with sherpa-onnx-core edge-asr benchmark \
+  --backend sherpa --model gipformer1.5-68m-vi-streaming-int8 --models-dir models \
+  --manifest data/vi_manifest.jsonl \
+  --chunks-ms 80,100,160,320 --threads 1,2,4 \
+  --decoding-methods greedy_search,modified_beam_search \
+  --concurrency 1,2 --output-dir artifacts/bench-gipformer
+```
+
+## 3. Chạy thử thật Local WebSocket + HTTP Streaming ASR Service
+
+Đoạn mã dưới đây khởi chạy **một server `aiohttp` thật** trên cổng tạm `127.0.0.1:0`, gọi **`GET /health`**, upload file WAV lên **`POST /v1/asr/transcribe`**, và đẩy từng chunk **binary PCM16** trực tiếp qua **`WebSocket /v1/asr/stream`** bằng client SDK `edge_asr.client`:
+
+```{python}
+import asyncio
+import tempfile
+from pathlib import Path
+import aiohttp
+from aiohttp import web
+from edge_asr.audio import generate_synthetic_speech_wav, write_wav_pcm16
+from edge_asr.client import async_stream_wav_ws, async_transcribe_wav_http
+from edge_asr.service import TrackBServiceBackend, create_asr_app
+
+async def demo_service_roundtrip() -> None:
+    backend = TrackBServiceBackend()
+    app = create_asr_app(backend, max_concurrent_streams=2, api_key="demo-secret-key")
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    base_url = f"http://127.0.0.1:{port}"
+    ws_url = f"ws://127.0.0.1:{port}/v1/asr/stream"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        wav_path = write_wav_pcm16(
+            Path(tmp) / "demo.wav", generate_synthetic_speech_wav(duration_sec=1.6, seed=9), 16000
+        )
+        async with aiohttp.ClientSession() as sess:
+            async with sess.get(f"{base_url}/health") as resp:
+                print("GET /health ->", resp.status, await resp.json())
+            async with sess.get(f"{base_url}/v1/models") as resp:
+                print("GET /v1/models (no token) ->", resp.status, "(blocked as expected)")
+
+        http_res = await async_transcribe_wav_http(base_url, wav_path, api_key="demo-secret-key")
+        print(
+            "POST /v1/asr/transcribe -> events=",
+            len(http_res["events"]),
+            "| rtf=",
+            http_res["summary"]["rtf"],
+        )
+
+        ws_evs, ws_sum = await async_stream_wav_ws(
+            ws_url, wav_path, chunk_ms=100, api_key="demo-secret-key"
+        )
+        print("WS /v1/asr/stream -> events=", len(ws_evs), "| summary=", ws_sum["summary"])
+
+    await runner.cleanup()
+
+asyncio.run(demo_service_roundtrip())
+```
+
+### Triển khai Daemon thật cho `Gipformer 1.5` & mở cho Web / App khác gọi
+
+```bash
+# 1. Khởi chạy local service với 1 bản Gipformer dùng chung cho tối đa 4 client đồng thời
+uv run --with sherpa-onnx --with sherpa-onnx-core edge-asr serve \
+  --host 127.0.0.1 --port 8765 \
+  --backend sherpa --model gipformer1.5-68m-vi-streaming-int8 --models-dir models \
+  --max-streams 4 --api-key "change-me-local-token"
+
+# 2. Mở file deploy/web_client_demo.html trên trình duyệt (hoặc gọi từ Python SDK):
+uv run edge-asr client-stream --url ws://127.0.0.1:8765/v1/asr/stream \
+  --wav models/gipformer_audio1.wav --api-key "change-me-local-token"
+```
+
+Các file cấu hình chạy nền sẵn có trong thư mục `deploy/`:
+
+- **Linux (`systemd`):** `deploy/edge-asr.service` (giới hạn `MemoryMax=512M`, bind `127.0.0.1`).
+- **macOS (`launchd`):** `deploy/dev.tuandung222.edgeasr.plist`.
+- **Container (`Docker`):** `deploy/Dockerfile` (có `HEALTHCHECK` gọi `/health`).
+- **Web Browser Demo:** `deploy/web_client_demo.html` (thu mic 16 kHz PCM16, đẩy qua WebSocket).
+
+::: {.callout-warning}
+## Bốn rủi ro bảo mật & vận hành khi mở Local ASR Service
+1. **Không bind `0.0.0.0` tùy tiện trên máy cá nhân:** mặc định luôn giữ `--host 127.0.0.1`. Nếu bắt buộc mở ra mạng LAN/Docker, phải đặt `--api-key` (Bearer token) và chạy sau TLS proxy.
+2. **Chống tấn công Cross-Site WebSocket Hijacking (CSWSH):** dùng `--allowed-origins` để chặn các trang web lạ trên trình duyệt tự mở kết nối `ws://127.0.0.1:8765`.
+3. **Chống OOM khi nhiều app gọi cùng lúc:** luôn đặt trần `--max-streams`; khi vượt ngưỡng, server trả **`HTTP 429`** ngay thay vì phình hàng đợi RAM vô hạn.
+4. **Chia sẻ `Recognizer`, cô lập `Stream`:** tuyệt đối không dùng chung 1 `OnlineStream` cho 2 client (trộn chữ giữa 2 người nói!) và không nạp lại cả model 69 MiB cho mỗi kết nối.
+:::
+
+## 4. Nhúng in-process qua C ABI (`libedge_asr_capi`) & Android `ForegroundService`
+
+- **C ABI (`native/include/edge_asr/c_api.h`):** Sau khi chạy `make native`, thư mục `build-native/` sinh ra `libedge_asr_capi.dylib` (macOS) hoặc `libedge_asr_capi.so` (Linux) theo chuẩn `extern "C"` opaque handle — Swift, Rust, Go (`cgo`), Flutter (`dart:ffi`), và Python `ctypes` gọi trực tiếp mà không gặp lỗi C++ name mangling. Suite `tests/test_native_and_docs.py` đã nạp và kiểm thử trực tiếp bằng `ctypes.CDLL`.
+- **Android `StreamingAsrService.kt`:** Đóng gói `StreamingAsrController` trong một `Service` chuẩn **Android 14+ (`foregroundServiceType="microphone"`)** có `LocalBinder` — giúp ứng dụng tiếp tục ghi âm khi tắt màn hình và không phải tải lại mô hình ~69 MiB khi chuyển màn hình UI.
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Bài 05)
+1. **Đo cả `Partial Flicker` và `Concurrency Throughput`**, không dừng ở mỗi `WER` một câu.
+2. **Local Daemon (`WS + HTTP`)** là cách nhanh nhất để Web, Electron, Python, Go, Node cùng dùng 1 bản model.
+3. **C ABI (`c_api.h`)** dùng khi cần zero-overhead in-process từ Swift/Rust/Flutter/Go.
+4. **Android API 34+ nền** bắt buộc dùng `ForegroundService` khai báo `foregroundServiceType="microphone"`.
+:::
+
+## 5. Bài tập tự kiểm tra
+
+1. **Thiết kế hệ thống:** Một ứng dụng desktop Electron + một script Python Voice Agent chạy cùng lúc trên macOS đều cần phụ đề tiếng Việt realtime. Nên nhúng 2 bản `Gipformer 1.5` riêng hay chạy 1 daemon `edge-asr serve`?
+2. **Phân tích lỗi:** Nếu server WebSocket bỏ qua bước kiểm tra `max_concurrent_streams` và nhận 30 kết nối cùng lúc trên máy 4 nhân CPU, triệu chứng đầu tiên người dùng thấy là gì?
+3. **Đọc hiểu metric:** Trong đoạn 2.1, vì sao `monotonic` có `flicker_rate = 0.0` trong khi `flickering` có `flicker_rate = 0.5`?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. Nên chạy **1 daemon `edge-asr serve` trên `127.0.0.1:8765`** để chỉ tốn ~278 MiB RSS thay vì nhân đôi ~556 MiB, đồng thời dễ bật `--api-key` và kiểm soát `--max-streams`.
+2. Hàng đợi `asyncio.to_thread` bị dồn ứ, `chunk p95/p99` tăng vọt vượt `100 ms`, `RTF > 1.0` và phụ đề bị trễ hàng chục giây rồi OOM. Trả `HTTP 429` sớm giúp bảo vệ các phiên đang chạy ổn định.
+3. `flickering` có 2 cặp so sánh partial liên tiếp (`"tôi muốn" -> "tối muộn đặt"` là **1 revision** vì không giữ tiền tố `"tôi muốn"`, sau đó `"tối muộn đặt" -> "tôi muốn đặt lịch"` là **1 revision** — tùy chuẩn hóa NFC, `revisions / comparisons = 0.5–1.0` cao hơn hẳn `0.0` của `monotonic`).
+</details>
+
+## 6. Tài liệu tham khảo
+
+- `aiohttp` Documentation — *WebSockets Server & Client*.
+- `k2-fsa/sherpa-onnx` — *WebSocket Server & C API Architecture*.
+- Android Developers — *Foreground Service Types (`microphone` on Android 14 / API 34+)*.
+- systemd / launchd Manuals — *User Services & MemoryMax Controls*.

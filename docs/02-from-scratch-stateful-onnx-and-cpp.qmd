@@ -18,6 +18,7 @@ subtitle: "Causal Depthwise-Conv + Rolling KV-Cache, INT8 QDQ vs Dynamic UINT8, 
 Để chạy mô hình streaming bằng ONNX Runtime (hoặc ExecuTorch / LiteRT) mà không giữ biến toàn cục ngầm bên trong runtime, ta biến mọi bộ nhớ quá khứ thành **input/output tensor tường minh**:
 
 ```{mermaid}
+%%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart TB
     classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
@@ -59,6 +60,10 @@ flowchart TB
     VCIN --> CATV
     CATK -.->|"Slice[-16:]"| KCOUT
     CATV -.->|"Slice[-16:]"| VCOUT
+
+    style IN fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style CONV fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style ATTN fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
 ### Phân biệt Frame-Causal Conv vs Chunk-Causal Attention

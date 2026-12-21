@@ -8,25 +8,25 @@ subtitle: "Kiểm chứng Streaming Fbank, Stateful ONNX INT8, RTF & Android 16 
 - **Ngày chạy:** `2026-12-21` · **Chuẩn trang Android:** `16384` B (`16 KB`)
 - **Sai số Streaming vs Offline Log-Mel Fbank:** `0.00e+00` (ngưỡng `<= 1e-04`)
 - **Ngưỡng Release Gate:** `RTF <= 0.25`, `p95 <= 25.0 ms`, `cosine >= 0.985`, `KL <= 0.05`, `top1 >= 95%`
-- **Kiểm tra Native C++20 & Android:** `12/12` tiêu chí PASS
+- **Kiểm tra Native C++20 & Android:** `13/13` tiêu chí PASS
 :::
 
 ## 1. Đối chiếu lượng tử hóa Stateful Streaming ONNX (kèm sai số tích lũy cache)
 
 | Mô hình | Kích thước | Tỷ lệ nén | Cosine | KL Div | Top-1 | CTC Exact | Max Cache Drift | Chunk p95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `streaming_dyn_uint8` | 42.65 KB | 2.26× | 0.99990 | 0.00003 | 100.00% | 100.00% | 0.45705 | 0.021 ms |
-| `streaming_static_qdq` | 37.41 KB | 2.58× | 0.99964 | 0.00022 | 100.00% | 100.00% | 0.69187 | 0.037 ms |
+| `streaming_dyn_uint8` | 42.65 KB | 2.26× | 0.99990 | 0.00003 | 100.00% | 100.00% | 0.45705 | 0.023 ms |
+| `streaming_static_qdq` | 37.41 KB | 2.58× | 0.99964 | 0.00022 | 100.00% | 100.00% | 0.69187 | 0.038 ms |
 
 ## 2. Chỉ số hiệu năng Streaming trên CPU runner (mô hình tự xây, chunk 40 ms)
 
 | Chỉ số | Giá trị |
 | --- | ---: |
 | Tổng thời lượng âm thanh | `9.520 s` (`240` chunks) |
-| Tổng thời gian suy luận | `0.0038 s` |
-| **RTF** (Real-Time Factor) | **`0.00040`** |
-| Chunk latency `p50 / p95 / p99` | `0.015 / 0.016 / 0.023 ms` |
-| Peak RSS tiến trình | `118.00 MiB` |
+| Tổng thời gian suy luận | `0.0042 s` |
+| **RTF** (Real-Time Factor) | **`0.00044`** |
+| Chunk latency `p50 / p95 / p99` | `0.016 / 0.020 / 0.025 ms` |
+| Peak RSS tiến trình | `117.19 MiB` |
 
 *(Ghi chú: số đo trên CPU runner dùng để phát hiện suy giảm hiệu năng tương đối,
 không thay thế cho số đo nhiệt độ và pin trên điện thoại Android thật.)*
@@ -47,6 +47,7 @@ không thay thế cho số đo nhiệt độ và pin trên điện thoại Andro
 | `android_audiorecord_off_main_thread` | PASS |
 | `android_api34_trim_memory_and_thermal_guard` | PASS |
 | `android_sha256_atomic_model_delivery` | PASS |
+| `android_foreground_mic_service` | PASS |
 
 ## 4. Manifest Artifacts (`release_manifest.json`)
 

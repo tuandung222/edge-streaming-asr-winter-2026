@@ -209,7 +209,7 @@ def test_model_registry_includes_gipformer_and_sha256(tmp_path: Path) -> None:
 
 def test_native_android_audit_and_fail_closed_gate(tmp_path: Path) -> None:
     audit = validate_native_and_android_project(get_native_dir(), get_android_dir())
-    assert audit["passed_count"] == audit["total_checks"] == 12
+    assert audit["passed_count"] == audit["total_checks"] == 13
     assert audit["all_passed"] is True
 
     bad_nan = evaluate_streaming_gate(

@@ -14,10 +14,11 @@ Dự án thực chiến triển khai **Streaming Automatic Speech Recognition (A
 
 ```text
 edge-streaming-asr-winter-2026/
-├── src/edge_asr/                  # Toolkit Python 3.12 (10 module)
+├── src/edge_asr/                  # Toolkit Python 3.12 (benchmark, service, client, plotting, ...)
+├── deploy/                        # Mẫu triển khai systemd, launchd, Dockerfile & Web client demo
 ├── scripts/export_pytorch_streaming.py  # Tham chiếu PyTorch -> torch.onnx.export stateful
-├── native/                        # Lõi C++20 dùng chung (lock-free SPSC ring buffer, CTC decoder, CLI)
-├── android/                       # Ứng dụng Android thật (Compose + AudioRecord + sherpa-onnx v2.0.4 + 16 KB)
+├── native/                        # Lõi C++20 + C ABI shared library (libedge_asr_capi) + CLI
+├── android/                       # Ứng dụng & ForegroundService Android (Compose + sherpa-onnx v2.0.4 + 16 KB)
 ├── labs/                          # 3 bài lab chạy độc lập trên CPU
 ├── docs/ & reports/               # Tài liệu kỹ thuật Quarto + báo cáo Release Gate tự động
 ├── tests/                         # Unit tests + biên dịch/chạy C++20 thật + kiểm tra docs/hygiene
@@ -61,6 +62,22 @@ uv run --with sherpa-onnx --with sherpa-onnx-core edge-asr stream-wav \
 ```bash
 uv run --with sherpa-onnx --with sherpa-onnx-core --with sounddevice edge-asr stream-mic \
   --model gipformer1.5-68m-vi-streaming-int8 --models-dir models --max-seconds 20
+```
+
+### Chạy Benchmark Harness & Local WebSocket/HTTP Service
+
+```bash
+# 1. Quét tham số chunk_ms x threads x concurrency (xuất JSON, Markdown & biểu đồ Pareto)
+uv run edge-asr benchmark --chunks-ms 80,160,320 --threads 1,2 --concurrency 1,2
+
+# 2. Mở Local Streaming ASR Daemon (127.0.0.1:8765) để Web/App/Voice Agent gọi chung 1 model
+uv run --with sherpa-onnx --with sherpa-onnx-core edge-asr serve \
+  --backend sherpa --model gipformer1.5-68m-vi-streaming-int8 --models-dir models \
+  --max-streams 4 --api-key "change-me-local-token"
+
+# 3. Gọi thử qua client SDK (hoặc mở deploy/web_client_demo.html)
+uv run edge-asr client-stream --url ws://127.0.0.1:8765/v1/asr/stream \
+  --wav models/gipformer_audio1.wav --api-key "change-me-local-token"
 ```
 
 ## Build Android APK (`16 KB` Page Size)

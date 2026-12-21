@@ -25,6 +25,8 @@ website:
         href: docs/03-production-sherpa-vi-en-and-android.qmd
       - text: "Benchmark & Gate"
         href: docs/04-benchmarking-and-release-gate.qmd
+      - text: "Service & SDK"
+        href: docs/05-benchmarking-suite-and-asr-service.qmd
       - text: "Release Gate"
         href: reports/latest-release-gate.qmd
   sidebar:
@@ -37,6 +39,7 @@ website:
           - docs/02-from-scratch-stateful-onnx-and-cpp.qmd
           - docs/03-production-sherpa-vi-en-and-android.qmd
           - docs/04-benchmarking-and-release-gate.qmd
+          - docs/05-benchmarking-suite-and-asr-service.qmd
       - section: "Báo cáo tự động"
         contents:
           - reports/latest-release-gate.qmd
@@ -50,6 +53,8 @@ format:
     code-fold: false
     fig-dpi: 180
     fig-align: center
+    lightbox: true
+    include-after-body: assets/diagram-viewer.html
 
 execute:
   warning: false

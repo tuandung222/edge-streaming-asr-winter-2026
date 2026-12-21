@@ -32,6 +32,7 @@ Nhiều bài demo trên mạng ghép Whisper với một vòng lặp cắt audio
 ## 2. Phân rã độ trễ & Luồng dữ liệu Streaming hoàn chỉnh
 
 ```{mermaid}
+%%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart LR
     classDef audio fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
@@ -64,6 +65,11 @@ flowchart LR
     EP -->|"Chưa hết câu"| P
     EP -->|"Ngắt câu"| F
     F -.->|"Reset state"| ENC
+
+    style CAP fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style FE fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style INF fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
+    style ENDPT fill:#F8FAFC,stroke:#CBD5E1,color:#0F172A
 ```
 
 ### So sánh trực quan thời điểm hiện phụ đề trên câu tiếng Việt `5.08 s`

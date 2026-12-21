@@ -135,6 +135,8 @@ def validate_native_and_android_project(
     controller_kt = _strip_comments(_read(kt_root / "StreamingAsrController.kt"))
     guard_kt = _strip_comments(_read(kt_root / "ThermalMemoryGuard.kt"))
     delivery_kt = _strip_comments(_read(kt_root / "ModelDeliveryManager.kt"))
+    service_kt = _strip_comments(_read(kt_root / "StreamingAsrService.kt"))
+    manifest_xml = _read(android_dir / "app" / "src" / "main" / "AndroidManifest.xml")
 
     checks: dict[str, bool] = {
         "native_spsc_lockfree_ring_buffer": (
@@ -182,6 +184,11 @@ def validate_native_and_android_project(
             "SHA-256" in delivery_kt
             and "ATOMIC_MOVE" in delivery_kt
             and "AtomicMoveNotSupportedException" in delivery_kt
+        ),
+        "android_foreground_mic_service": (
+            "FOREGROUND_SERVICE_MICROPHONE" in manifest_xml
+            and "FOREGROUND_SERVICE_TYPE_MICROPHONE" in service_kt
+            and "LocalBinder" in service_kt
         ),
     }
     return {
