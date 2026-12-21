@@ -1,0 +1,69 @@
+name: CI Python & C++20 (macOS + Linux)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  python-and-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Lint and format check
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Check tracked files <= 5 MB
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          big = [f for f in subprocess.check_output(["git", "ls-files"]).decode().splitlines()
+                 if Path(f).stat().st_size > 5 * 1024 * 1024]
+          assert not big, f"Oversized tracked files: {big}"
+          print("Repo size guard OK (all tracked files <= 5 MB).")
+          PY
+
+      - name: Run pytest (Python + C++20 CLI + docs chunks)
+        env:
+          MPLBACKEND: Agg
+        run: uv run pytest -v
+
+      - name: Build and run standalone C++20 CLI
+        run: |
+          cmake -B build-native -S native -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-native -j
+          ./build-native/edge_asr_cli
+
+      - name: Run standalone labs
+        env:
+          MPLBACKEND: Agg
+        run: |
+          uv run python labs/lab01_from_scratch_streaming_and_quant.py
+          uv run python labs/lab02_production_sherpa_vi_benchmark.py
+          uv run python labs/lab03_streaming_release_gate_and_cpp.py
+
+      - name: Verify fail-closed Release Gate CLI
+        run: |
+          uv run python -m edge_asr.release_gate \
+            --run-date "$(date -u +%Y-%m-%d)" \
+            --output-dir artifacts/release-gate \
+            --report-md /tmp/ci-gate-report.qmd \
+            --force

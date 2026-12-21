@@ -1,0 +1,81 @@
+#include "edge_asr/ctc_decoder.hpp"
+#include "edge_asr/ring_buffer.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
+
+int main() {
+    long page_size = 0;
+#if defined(__unix__) || defined(__APPLE__)
+    page_size = sysconf(_SC_PAGESIZE);
+#endif
+
+    // 1. Verify lock-free SPSC audio ring buffer wrap-around over 3.0s @ 16 kHz.
+    constexpr std::size_t kSampleRate = 16000;
+    constexpr std::size_t kChunk = 2560;  // 160 ms
+    constexpr std::size_t kTotalChunks = 20;
+    edge_asr::SpscAudioRingBuffer ring(4096);  // Forces wrap-around across every 2 chunks!
+
+    std::vector<float> tx(kChunk, 0.0f);
+    std::vector<float> rx(kChunk, 0.0f);
+    double max_err = 0.0;
+
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t c = 0; c < kTotalChunks; ++c) {
+        for (std::size_t i = 0; i < kChunk; ++i) {
+            const double idx = static_cast<double>(c * kChunk + i);
+            tx[i] = static_cast<float>(std::sin(idx * 0.05));
+        }
+        const std::size_t pushed = ring.push(tx.data(), kChunk);
+        const std::size_t popped = ring.pop(rx.data(), kChunk);
+        if (pushed != kChunk || popped != kChunk) {
+            std::printf("FAIL: ring size mismatch c=%zu\n", c);
+            return 1;
+        }
+        for (std::size_t i = 0; i < kChunk; ++i) {
+            max_err = std::max(max_err, static_cast<double>(std::fabs(tx[i] - rx[i])));
+        }
+    }
+
+    // 2. Verify cross-chunk CTC repeat collapse: [1,1] | [0,1] | [2,2] -> [1,1,2].
+    constexpr std::size_t kVocab = 4;
+    const std::vector<std::int32_t> argmax_seq = {1, 1, 0, 1, 2, 2};
+    std::vector<float> logits(argmax_seq.size() * kVocab, -2.0f);
+    for (std::size_t t = 0; t < argmax_seq.size(); ++t) {
+        logits[t * kVocab + static_cast<std::size_t>(argmax_seq[t])] = 5.0f;
+    }
+
+    edge_asr::StreamingCtcGreedyDecoder decoder(0);
+    std::vector<std::int32_t> emitted;
+    emitted.reserve(8);
+    decoder.decode_chunk(logits.data(), 2, kVocab, emitted);
+    decoder.decode_chunk(logits.data() + 2 * kVocab, 2, kVocab, emitted);
+    decoder.decode_chunk(logits.data() + 4 * kVocab, 2, kVocab, emitted);
+
+    const auto t1 = std::chrono::steady_clock::now();
+    const double elapsed_s = std::chrono::duration<double>(t1 - t0).count();
+    const double audio_s = static_cast<double>(kTotalChunks * kChunk) / static_cast<double>(kSampleRate);
+    const double rtf = elapsed_s / audio_s;
+
+    const bool ctc_ok = (emitted.size() == 3 && emitted[0] == 1 && emitted[1] == 1 && emitted[2] == 2);
+    const bool ring_ok = (ring.dropped_samples() == 0 && max_err < 1e-6);
+    const bool ok = ctc_ok && ring_ok;
+
+    std::printf(
+        "edge_asr_cli | page_size=%ld | rtf=%.6f | max_err=%.2e | drops=%llu | ctc_ok=%d | status=%s\n",
+        page_size,
+        rtf,
+        max_err,
+        static_cast<unsigned long long>(ring.dropped_samples()),
+        ctc_ok ? 1 : 0,
+        ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}

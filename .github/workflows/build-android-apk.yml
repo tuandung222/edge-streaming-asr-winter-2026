@@ -1,0 +1,85 @@
+name: Build Android APK (16 KB Verified)
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK 35 & NDK r27
+        uses: android-actions/setup-android@v3
+
+      - name: Install platform, build-tools, NDK r27 & CMake
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Download sherpa-onnx-2.0.4.aar
+        run: |
+          mkdir -p android/app/libs
+          curl -fSL -o android/app/libs/sherpa-onnx-2.0.4.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+          ls -lh android/app/libs/sherpa-onnx-2.0.4.aar
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Assemble Debug & Release APKs (verifies Kotlin + Compose + NDK + R8)
+        run: |
+          gradle -p android :app:assembleDebug :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify 16 KB ELF LOAD alignment on every arm64-v8a .so inside APK
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          READELF="$(find "$ANDROID_HOME/ndk/27.2.12479018" -name llvm-readelf | head -n 1)"
+          echo "Using: $READELF"
+          TMP_DIR="$(mktemp -d)"
+          unzip -q "$APK" "lib/arm64-v8a/*.so" -d "$TMP_DIR"
+          FAIL=0
+          for so in "$TMP_DIR"/lib/arm64-v8a/*.so; do
+            echo "=== $(basename "$so") ==="
+            "$READELF" -lW "$so" | grep -E "Type|LOAD"
+            python3 - "$so" "$READELF" <<'PY'
+          import re, subprocess, sys
+          so, readelf = sys.argv[1], sys.argv[2]
+          out = subprocess.check_output([readelf, "-lW", so], text=True)
+          aligns = []
+          for line in out.splitlines():
+              s = line.strip()
+              if s.startswith("LOAD"):
+                  m = re.search(r"(0x[0-9a-fA-F]+)\s*$", s)
+                  assert m, f"Cannot parse align from: {s}"
+                  aligns.append(int(m.group(1), 16))
+          assert aligns, f"No LOAD segments in {so}"
+          min_a = min(aligns)
+          print(f"  min_align={min_a} (0x{min_a:x})")
+          if min_a < 16384:
+              print(f"  FAIL: {so} is NOT 16 KB aligned!", file=sys.stderr)
+              sys.exit(1)
+          PY
+          done
+          rm -rf "$TMP_DIR"
+          echo "ALL arm64-v8a .so libraries verified 16 KB aligned!"
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: edge-streaming-asr-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

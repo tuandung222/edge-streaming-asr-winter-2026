@@ -1,0 +1,58 @@
+---
+title: "Báo cáo Release Gate tự động — Edge Streaming ASR"
+subtitle: "Kiểm chứng Streaming Fbank, Stateful ONNX INT8, RTF & Android 16 KB Audit — 2026-12-21"
+---
+
+::: {.callout-note}
+## Kết luận tổng thể: **PASS**
+- **Ngày chạy:** `2026-12-21` · **Chuẩn trang Android:** `16384` B (`16 KB`)
+- **Sai số Streaming vs Offline Log-Mel Fbank:** `0.00e+00` (ngưỡng `<= 1e-04`)
+- **Ngưỡng Release Gate:** `RTF <= 0.25`, `p95 <= 25.0 ms`, `cosine >= 0.985`, `KL <= 0.05`, `top1 >= 95%`
+- **Kiểm tra Native C++20 & Android:** `12/12` tiêu chí PASS
+:::
+
+## 1. Đối chiếu lượng tử hóa Stateful Streaming ONNX (kèm sai số tích lũy cache)
+
+| Mô hình | Kích thước | Tỷ lệ nén | Cosine | KL Div | Top-1 | CTC Exact | Max Cache Drift | Chunk p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `streaming_dyn_uint8` | 42.65 KB | 2.26× | 0.99990 | 0.00003 | 100.00% | 100.00% | 0.45705 | 0.022 ms |
+| `streaming_static_qdq` | 37.41 KB | 2.58× | 0.99964 | 0.00022 | 100.00% | 100.00% | 0.69187 | 0.040 ms |
+
+## 2. Chỉ số hiệu năng Streaming trên CPU runner (mô hình tự xây, chunk 40 ms)
+
+| Chỉ số | Giá trị |
+| --- | ---: |
+| Tổng thời lượng âm thanh | `9.520 s` (`240` chunks) |
+| Tổng thời gian suy luận | `0.0039 s` |
+| **RTF** (Real-Time Factor) | **`0.00041`** |
+| Chunk latency `p50 / p95 / p99` | `0.016 / 0.018 / 0.024 ms` |
+| Peak RSS tiến trình | `114.38 MiB` |
+
+*(Ghi chú: số đo trên CPU runner dùng để phát hiện suy giảm hiệu năng tương đối,
+không thay thế cho số đo nhiệt độ và pin trên điện thoại Android thật.)*
+
+## 3. Kiểm tra lõi C++20 & Dự án Android (`native/` & `android/`)
+
+| Tiêu chí kiểm tra | Trạng thái |
+| --- | --- |
+| `native_spsc_lockfree_ring_buffer` | PASS |
+| `native_streaming_ctc_decoder` | PASS |
+| `native_16kb_linker_flags` | PASS |
+| `android_ndk_r27_and_flex_pages` | PASS |
+| `android_sherpa_v2_16kb_aar` | PASS |
+| `android_arm64_release_and_x86_64_debug` | PASS |
+| `android_no_deprecated_nnapi` | PASS |
+| `android_proguard_jni_keep_rules` | PASS |
+| `android_jni_null_safe_direct_buffer` | PASS |
+| `android_audiorecord_off_main_thread` | PASS |
+| `android_api34_trim_memory_and_thermal_guard` | PASS |
+| `android_sha256_atomic_model_delivery` | PASS |
+
+## 4. Manifest Artifacts (`release_manifest.json`)
+
+| Artifact | Quantization | Kích thước | SHA-256 (prefix) | Gate |
+| --- | --- | ---: | --- | --- |
+| `streaming_asr_dyn_uint8` | `dynamic_uint8` | 42.65 KB | `d6edd60c45c9bcb9...` | PASS |
+| `streaming_asr_static_qdq` | `static_int8_qdq` | 37.41 KB | `5f374e6d31ce40b6...` | PASS |
+
+*(Báo cáo được sinh tự động bởi `python -m edge_asr.release_gate` trong CI.)*

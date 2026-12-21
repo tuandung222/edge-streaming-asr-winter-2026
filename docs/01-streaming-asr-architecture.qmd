@@ -1,0 +1,190 @@
+---
+title: "01 — Kiến trúc Streaming ASR trên Thiết bị Biên"
+subtitle: "True Chunk-wise Streaming vs VAD-Segmented vs Whisper giả streaming, phân rã độ trễ & Causal Log-Mel Fbank"
+---
+
+> **Trình độ** trung cấp · **Thời lượng** ~2.0 giờ · **Kiến thức tiên quyết** DSP âm thanh cơ bản, Python/NumPy · **Mã nguồn lõi** `src/edge_asr/audio.py`, `src/edge_asr/vad_endpoint.py`
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Phân biệt rạch ròi **3 kiến trúc nhận dạng giọng nói trực tuyến** trên thiết bị biên: *True Chunk-wise Streaming* (`Zipformer` / `Gipformer 1.5`), *VAD-Segmented Near-Realtime* (`Zipformer Vi-30M` + `Silero VAD`), và *Pseudo-Streaming Sliding Window* (`Whisper`).
+- Phân rã chính xác **độ trễ đầu-cuối (end-to-end latency)** thành 4 thành phần: `capture` + `algorithmic lookahead` + `compute` + `endpoint trailing silence`.
+- Hiểu và tự chạy kiểm chứng **Causal Streaming Log-Mel Fbank (80-bin)** bảo đảm khớp hoàn toàn với trích xuất offline (`max_abs_diff < 1e-5`).
+- Thiết kế đúng **Kaldi/Sherpa Rules 1/2/3 Endpointing** để không ngắt câu giữa chừng và không treo phụ đề khi người nói dừng.
+:::
+
+## 1. Tại sao không nên dùng Whisper trượt cửa sổ cho Edge Streaming?
+
+Nhiều bài demo trên mạng ghép Whisper với một vòng lặp cắt audio mỗi 2 giây rồi gọi lại encoder. Cách làm *giả streaming* (pseudo-streaming) này gây ba vấn đề nghiêm trọng trên điện thoại và laptop không GPU:
+
+1. **Lãng phí tính toán bậc hai / lặp lại vô ích:** Encoder của Whisper mặc định đệm đầu vào lên **30 giây** (`3,000` frame log-Mel) bất kể bạn chỉ nói 2 giây — tốn CPU/pin gấp **3–5×** so với encoder xử lý theo từng chunk có lưu trạng thái.
+2. **Ảo giác (hallucination) và nhảy chữ ở biên:** Khi một âm tiết tiếng Việt bị cắt ngang biên cửa sổ, bộ giải mã tự hồi quy của Whisper dễ đổi lại cả cụm từ đã hiện lên màn hình hoặc bịa thêm câu khi gặp khoảng lặng.
+3. **Độ trễ lớn và khó giữ ổn định nhiệt:** Chạy liên tục encoder lớn làm SoC di động hạ xung chỉ sau 30–45 giây, khiến RTF (*Real-Time Factor*) vượt ngưỡng `1.0` (xử lý chậm hơn tốc độ nói thực).
+
+### So sánh 3 kiến trúc Streaming ASR thực tế (2026)
+
+| Kiến trúc | Cách xử lý trạng thái | Phụ đề tạm (`partial`) | Độ trễ thuật toán | Chi phí CPU/RAM | Ví dụ thực chiến |
+| --- | --- | :---: | ---: | :---: | --- |
+| **True Chunk-wise Streaming** | Giữ explicit cache (`conv_cache`, `kv_cache`) qua từng chunk | **Có (realtime)** | `160–640 ms` | **Thấp, ổn định** | **`Gipformer 1.5 68M Streaming`**, `Zipformer-en-20M`, `FastConformer` |
+| **VAD-Segmented Near-Realtime** | `Silero VAD` cắt đoạn khi gặp im lặng rồi chạy `OfflineRecognizer` | Không (chỉ `final` sau khoảng nghỉ) | `350–1,000 ms` + độ dài câu | **Rất thấp lúc im lặng** | **`Zipformer Vi-30M INT8` (`~32 MiB`) + `Silero VAD v5`** |
+| **Pseudo-Streaming (Whisper)** | Đệm 30s và chạy lại toàn bộ cửa sổ | Có (dễ nhảy chữ) | `1,000–3,000 ms` | **Cao** | `Whisper.cpp` sliding window |
+
+## 2. Phân rã độ trễ & Luồng dữ liệu Streaming hoàn chỉnh
+
+```{mermaid}
+flowchart LR
+    M["Mic 16 kHz PCM16<br/>(chunk 100 ms = 1,600 mẫu)"] --> RB["Ring Buffer<br/>(SPSC lock-free)"]
+    RB --> MEL["Causal Log-Mel Fbank<br/>(win 25 ms, hop 10 ms, 80 bin)"]
+    MEL --> ENC["Chunk-wise Encoder<br/>(kèm cache trạng thái)"]
+    ENC --> DEC["CTC / RNN-T Decoder<br/>(greedy hoặc beam)"]
+    DEC --> EP{"Endpointing<br/>Rules 1 / 2 / 3"}
+    EP -->|"Chưa hết câu"| P["Cập nhật phụ đề tạm<br/>(partial)"]
+    EP -->|"Ngắt câu"| F["Chốt câu (final)<br/>& reset stream"]
+```
+
+### Công thức phân rã độ trễ đầu-cuối
+
+Với một hệ thống true streaming dùng chunk kích thước $C$ (ví dụ `640 ms` với `Gipformer 1.5` hoặc `40 ms` với mô hình tự xây ở Bài 02):
+
+$$
+L_{\text{first-token}} = L_{\text{capture}} + L_{\text{algo}} + L_{\text{compute}}
+$$
+
+- **$L_{\text{capture}}$:** thời gian gom đủ 1 gói mẫu từ microphone (thường `100–160 ms` trên `AudioRecord` / `CoreAudio`).
+- **$L_{\text{algo}}$:** độ trễ nhìn trước (*lookahead*) bắt buộc của encoder. Nếu `chunk_frames = 4` với `hop = 10 ms`, $L_{\text{algo}} = 40\text{ ms}$. Với `Gipformer 1.5` (`chunk = 640 ms`), encoder xử lý theo từng khối `640 ms` để cân bằng độ chính xác tiếng Việt và tốc độ phản hồi.
+- **$L_{\text{compute}}$:** thời gian suy luận thực tế trên CPU/NPU. Điều kiện sống còn để không tràn buffer là $\text{RTF} = \frac{T_{\text{infer}}}{T_{\text{audio}}} \ll 1.0$ (trên thiết bị biên nên hướng tới **`RTF <= 0.25`** để còn dư sức cho UI và hạ xung nhiệt).
+- **$L_{\text{endpoint}}$:** thời gian chờ im lặng sau khi người dùng nói xong trước khi chốt `final` (quyết định bởi `rule2_min_trailing_silence`, thường `0.8–1.4 s`).
+
+### Quy tắc Endpointing chuẩn Kaldi / `sherpa-onnx`
+
+1. **Rule 1 (`rule1_min_trailing_silence = 2.4 s`):** Đóng lượt ngay cả khi **chưa giải mã được chữ nào** (xóa tiếng ồn nền kéo dài, giữ cache gọn).
+2. **Rule 2 (`rule2_min_trailing_silence = 1.2–1.4 s`):** Đóng lượt khi **đã có chữ** và người nói im lặng đủ lâu — đây là quy tắc quyết định cảm giác mượt của voice bot và phụ đề trực tiếp.
+3. **Rule 3 (`rule3_max_utterance_length = 20.0 s`):** Cắt cưỡng bức nếu người nói liên tục không nghỉ để tránh phình bộ nhớ hoặc trôi trạng thái.
+
+## 3. Bí quyết kỹ thuật: Causal Log-Mel Fbank không vỡ biên chunk
+
+Một lỗi kinh điển khi tự viết pipeline streaming là gọi hàm FFT/Fbank độc lập trên từng chunk `160 ms`. Hai sai số lập tức xảy ra:
+
+1. **Đứt mạch `preemphasis`** ($y[t] = x[t] - 0.97 \cdot x[t-1]$): mẫu đầu chunk mới quên mất mẫu cuối `raw[-1]` của chunk trước.
+2. **Rơi mẫu đuôi của cửa sổ `25 ms` (`400` mẫu) trên bước nhảy `10 ms` (`160` mẫu):** phần giao nhau (`tail`) giữa hai chunk phải được giữ lại sang lượt tiếp theo.
+
+::: {.callout-warning}
+## Bẫy thực tế ở bước thu thập đặc trưng
+Nếu bạn chỉ quên lưu **1 mẫu** `_prev_sample` cho `preemphasis`, mỗi chunk `160 ms` sẽ sinh ra **1 gai năng lượng giả** ở biên, khiến VAD bật sai và làm WER tiếng Việt (đặc biệt phụ âm tắc đầu `t/p/c/đ`) tăng rõ rệt! Luôn viết unit test ép sai số `streaming vs offline < 1e-5`.
+:::
+
+## 4. Thực hành: Kiểm chứng Ring Buffer, Log-Mel Fbank & VAD
+
+### 4.1 Chạy kiểm chứng sai số Streaming vs Offline Log-Mel Fbank
+
+**Điểm cần chú ý trước khi chạy:** Ta chia file âm thanh giả lập dài `3.2 s` thành từng chunk `160 ms` (`2,560` mẫu) rồi đối chiếu trực tiếp với trích xuất toàn bộ file một lần.
+
+```{python}
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_asr.audio import (
+    PCM16RingBuffer,
+    StreamingLogMelExtractor,
+    generate_synthetic_speech_wav,
+)
+
+wav = generate_synthetic_speech_wav(duration_sec=3.2, sample_rate=16000, seed=42)
+ext = StreamingLogMelExtractor(sample_rate=16000, n_mels=80)
+full_feats = ext.extract_offline(wav)
+
+ring = PCM16RingBuffer(capacity_samples=8192)
+ext.reset()
+chunks_out = []
+for i in range(0, wav.size, 2560):  # chunk 160 ms
+    ring.push(wav[i : i + 2560])
+    while ring.available >= 1600:  # consumer đọc từng 100 ms
+        pcm = ring.pop(1600)
+        f = ext.accept_waveform(pcm)
+        if f.size > 0:
+            chunks_out.append(f)
+rem = ring.pop(ring.available)
+if rem.size > 0:
+    f = ext.accept_waveform(rem)
+    if f.size > 0:
+        chunks_out.append(f)
+
+stream_feats = np.concatenate(chunks_out, axis=0)
+max_diff = float(np.max(np.abs(full_feats[: stream_feats.shape[0]] - stream_feats)))
+print(f"Offline shape : {full_feats.shape}")
+print(f"Stream shape  : {stream_feats.shape} | dropped={ring.dropped_samples}")
+print(f"Max abs diff  : {max_diff:.2e}")
+assert max_diff < 1e-5 and ring.dropped_samples == 0
+
+fig, axes = plt.subplots(2, 1, figsize=(8.2, 5.0), gridspec_kw={"height_ratios": [1, 1.5]})
+t_axis = np.arange(wav.size) / 16000.0
+axes[0].plot(t_axis, wav, lw=0.7, color="#2b8cbe")
+axes[0].set_ylabel("Amplitude")
+axes[0].set_title("Dạng sóng giả lập giọng nói 16 kHz (3 cụm năng lượng + khoảng lặng)")
+axes[0].grid(True, alpha=0.22)
+
+im = axes[1].imshow(stream_feats.T, aspect="auto", origin="lower", cmap="viridis")
+axes[1].set_xlabel("Frame index (hop = 10 ms)")
+axes[1].set_ylabel("Mel bin (0..79)")
+axes[1].set_title(f"Streaming 80-bin Log-Mel Spectrogram (max diff vs offline = {max_diff:.2e})")
+fig.colorbar(im, ax=axes[1], fraction=0.025, pad=0.015)
+fig.tight_layout()
+plt.show()
+```
+
+**Kết quả rút ra:** Khi producer đẩy `160 ms/lần` và consumer rút `100 ms/lần` qua `PCM16RingBuffer`, đặc trưng Mel đầu ra khớp tuyệt đối với trích xuất offline (`~1e-7` sai số số thực `float32`) và `0` mẫu bị rơi.
+
+### 4.2 Thử nghiệm `EnergyVad` & `StreamingEndpointDetector` (Rules 1/2/3)
+
+```{python}
+from edge_asr.audio import iter_audio_chunks
+from edge_asr.vad_endpoint import EnergyVad, EndpointConfig, StreamingEndpointDetector
+
+vad = EnergyVad(threshold_db=-35.0, min_speech_ms=160, min_silence_ms=320)
+ep = StreamingEndpointDetector(EndpointConfig(rule1_min_trailing_silence_s=2.4, rule2_min_trailing_silence_s=0.4))
+segments = []
+events = []
+for idx, chunk in enumerate(iter_audio_chunks(wav, chunk_samples=1600)):
+    segments.extend(vad.accept_waveform(chunk))
+    is_sil = not vad.is_speech_frame(chunk)
+    hit, rule = ep.update(decoded_non_empty=(idx >= 4), is_silence=is_sil, duration_s=0.1)
+    if hit:
+        events.append((round((idx + 1) * 0.1, 2), rule))
+        ep.reset()
+segments.extend(vad.flush())
+
+print(f"Detected speech segments: {len(segments)}")
+for i, seg in enumerate(segments, 1):
+    print(f"  seg #{i}: {seg.start_sample/16000:.2f}s -> {seg.end_sample/16000:.2f}s")
+print(f"Endpoint triggers: {events}")
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Bài 01)
+1. **Không dùng Whisper 30s trượt cửa sổ cho edge streaming thực thụ** — ưu tiên Zipformer/Gipformer có trạng thái tường minh.
+2. **Dùng chunk `100 ms` cho thu âm mic** dù encoder gom mỗi `640 ms` để phản hồi UI và endpointing nhạy hơn.
+3. **Luôn giữ `_prev_sample` (preemphasis) và `_tail` (overlap-save)** giữa hai chunk khi tự trích xuất Fbank.
+4. **Đặt `RTF <= 0.25`** làm ngân sách trên laptop/CI để chừa biên an toàn cho hạ xung nhiệt trên Android.
+:::
+
+## 5. Bài tập tự kiểm tra
+
+1. **Tính tay độ trễ:** Một encoder có `hop = 10 ms`, `chunk = 640 ms`, thời gian gom mic `100 ms`, và `RTF = 0.15`. Hỏi độ trễ xuất hiện token đầu tiên ước tính là bao nhiêu ms?
+2. **Thử sửa code:** Trong đoạn 4.1, đổi `capacity_samples=2000` (nhỏ hơn `2560` của producer). Quan sát giá trị `ring.dropped_samples` và `max_diff` thay đổi thế nào.
+3. **Thiết kế sản phẩm:** Ứng dụng ghi chú cuộc họp tiếng Việt chạy trên máy `4 GB RAM` cần hiện phụ đề ngay lúc nói — nên chọn *True Streaming* (`Gipformer 1.5`) hay *VAD-Segmented* (`Vi-30M + Silero VAD`)?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. $L_{\text{compute}} \approx 0.15 \times 640 = 96\text{ ms}$. Cộng với `capture 100 ms` + `lookahead 640 ms` ⇒ tổng độ trễ token đầu tiên khoảng **`~836 ms`** (chưa gồm chờ im lặng khi chốt `final`).
+2. `ring.dropped_samples > 0` vì 1 lần `push(2560)` vượt quá dung lượng `2000`, phần mẫu cũ bị ghi đè làm mất đồng bộ khung thời gian với bản offline.
+3. Nếu ưu tiên **thấy chữ chạy trực tiếp ngay khi đang nói**, chọn **`Gipformer 1.5 Streaming` (`~69 MiB` INT8)**. Nếu ưu tiên **RAM siêu nhẹ (`~32 MiB`)** và chấp nhận chỉ hiện từng câu sau mỗi khoảng nghỉ, chọn **`Vi-30M INT8 + Silero VAD v5`**.
+</details>
+
+**Bước tiếp theo:** Mở **[02 — Stateful ONNX, INT8 & Lõi C++20](02-from-scratch-stateful-onnx-and-cpp.qmd)** để tự tay xây encoder streaming có cache tường minh, lượng tử hóa INT8 và viết ring buffer lock-free bằng C++20.
+
+## 6. Tài liệu tham khảo
+
+- Yao, Z., Guo, L., Yang, X., Kang, W., Kuang, F., Yang, Y., Jin, Z., Lin, L., & Povey, D. (2024). *Zipformer: A faster and better encoder for automatic speech recognition*. ICLR 2024.
+- Graves, A., Fernández, S., Gomez, F., & Schmidhuber, J. (2006). *Connectionist Temporal Classification: Labelling Unsegmented Sequence Data with Recurrent Neural Networks*. ICML 2006.
+- `k2-fsa/sherpa-onnx` Documentation — *Streaming Endpointing Rules & Pre-trained Models (`v2.0.4`)*.
+- Silero Team — *Silero VAD v5* (`silero_vad_v5.onnx`).

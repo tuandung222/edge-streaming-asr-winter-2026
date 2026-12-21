@@ -1,0 +1,198 @@
+---
+title: "02 — Từ Lõi: Stateful ONNX, INT8 Drift, Decoders & C++20 Core"
+subtitle: "Causal Depthwise-Conv + Rolling KV-Cache, INT8 QDQ vs Dynamic UINT8, CTC/RNN-T & Lock-free SPSC Ring Buffer"
+---
+
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.5 giờ · **Kiến thức tiên quyết** [Bài 01](01-streaming-asr-architecture.qmd), đại số tuyến tính & C++ cơ bản · **Mã nguồn lõi** `src/edge_asr/streaming_model.py`, `quantization.py`, `decoders.py`, `native/`
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Tự tay dựng đồ thị **ONNX IR=9 opset=17** có **4 input / 4 output** truyền trạng thái tường minh (`conv_cache`, `attn_k_cache`, `attn_v_cache`) và phân biệt **frame-causal conv** với **chunk-causal attention**.
+- Lượng tử hóa **Dynamic UINT8** và **Static INT8 QDQ** bằng **real chunk-propagated calibration**, đồng thời đo **độ trôi tích lũy của cache (`max_cache_drift`)** qua nhiều chunk liên tiếp.
+- Cài đặt và đối chiếu **3 bộ giải mã streaming**: *CTC Greedy*, *CTC Prefix Beam Search* (log-space), và *RNN-T Greedy* (có `max_symbols_per_frame`).
+- Hiểu vì sao audio callback thời gian thực phải dùng **lock-free SPSC Ring Buffer C++20** (`memory_order_acquire/release`, 0 cấp phát heap, 0 mutex).
+:::
+
+## 1. Kiến trúc Encoder Stateful: Truyền Cache Tường Minh qua ONNX
+
+Để chạy mô hình streaming bằng ONNX Runtime (hoặc ExecuTorch / LiteRT) mà không giữ biến toàn cục ngầm bên trong runtime, ta biến mọi bộ nhớ quá khứ thành **input/output tensor tường minh**:
+
+```{mermaid}
+flowchart TB
+    X["x: [1, T, 80]<br/>(chunk Mel mới)"] --> IN["Linear + ReLU"]
+    CCIN["conv_cache_in: [1, 64, 4]"] --> CATC["Concat(axis=2)"]
+    IN --> CATC
+    CATC --> DW["Depthwise Conv (k=5, valid)<br/>+ Pointwise 1x1 + Residual"]
+    CATC -.->|"Slice[-4:]"| CCOUT["conv_cache_out: [1, 64, 4]"]
+    DW --> QKV["Q / K / V Projections"]
+    KCIN["attn_k_cache_in: [1, 16, 64]"] --> CATK["Concat(axis=1)"]
+    VCIN["attn_v_cache_in: [1, 16, 64]"] --> CATV["Concat(axis=1)"]
+    QKV --> CATK
+    QKV --> CATV
+    CATK -.->|"Slice[-16:]"| KCOUT["attn_k_cache_out: [1, 16, 64]"]
+    CATV -.->|"Slice[-16:]"| VCOUT["attn_v_cache_out: [1, 16, 64]"]
+    CATK --> ATTN["Scaled Dot-Product Attention<br/>+ Residual"]
+    CATV --> ATTN
+    ATTN --> CTC["CTC Head -> logits: [1, T, 32]"]
+```
+
+### Phân biệt Frame-Causal Conv vs Chunk-Causal Attention
+
+Trong đồ thị trên (xem `src/edge_asr/streaming_model.py` và script PyTorch tương ứng `scripts/export_pytorch_streaming.py`):
+
+- **Depthwise Conv (`kernel_size = 5`):** Chỉ nhìn lùi 4 frame quá khứ chứa trong `conv_cache_in` (`[1, 64, 4]`) nên hoàn toàn **frame-causal** (đầu ra tại $t$ không phụ thuộc frame $t+1$).
+- **Rolling KV-Cache Attention (`cache_len = 16`):** Mọi query `Q` trong chunk hiện tại cùng attend lên `K_all = concat(k_cache, K_new)` — tức **chunk-causal** (các frame trong cùng một chunk thấy nhau). Đây chính là nguyên lý tiêu chuẩn của **Zipformer / Emformer / FastConformer**: độ trễ nhìn trước đúng bằng `chunk_frames × hop_ms`.
+- **Mẹo ONNX opset-17 cho chiều động `T`:** Để lấy đúng $N$ phần tử cuối làm cache mới mà không cần dựng node `Shape`/`Sub` rườm rà, dùng `Slice` với `starts = [-N]`, `ends = [INT64_MAX]`, `axes = [axis]`, `steps = [1]`. Cách này chạy ổn định với mọi kích thước chunk $T \in \{1, 4, 8, \dots\}$.
+
+::: {.callout-warning}
+## Bẫy tích lũy sai số lượng tử hóa trong mô hình Stateful
+Khác với CNN ảnh (mỗi ảnh độc lập), mô hình Streaming ASR **lấy output cache bước $t$ nạp ngược làm input cache bước $t+1$**. Nếu hiệu chuẩn (calibration) QDQ chỉ dùng tensor cache toàn số `0`, phân phối cache khi chạy thật ở bước thứ `20` bị lệch mạnh gây trôi `logits`. Trong `quantization.py`, hàm `collect_streaming_calibration_inputs()` luôn chạy qua FP32 nhiều chunk liên tiếp để thu đúng phân phối cache thực tế.
+:::
+
+## 2. Thực hành: Kiểm chứng ONNX Parity & Độ trôi Cache khi nén INT8
+
+### 2.1 Đối chiếu Stateful ONNX với bản tham chiếu NumPy ở nhiều kích thước chunk (`T = 1, 4, 8`)
+
+```{python}
+import tempfile
+from pathlib import Path
+import numpy as np
+from edge_asr.streaming_model import (
+    StatefulOnnxStreamingEngine,
+    StreamingModelConfig,
+    build_stateful_streaming_asr_onnx,
+    numpy_streaming_step,
+)
+
+cfg = StreamingModelConfig()
+rng = np.random.default_rng(123)
+with tempfile.TemporaryDirectory() as tmp:
+    fp32 = Path(tmp) / "asr_fp32.onnx"
+    _, weights = build_stateful_streaming_asr_onnx(fp32, cfg=cfg, seed=42)
+    eng = StatefulOnnxStreamingEngine(fp32, cfg=cfg)
+    for chunk_t in (1, 4, 8):
+        eng.reset()
+        cc = np.zeros((1, cfg.hidden_dim, cfg.conv_cache_len), dtype=np.float32)
+        kc = np.zeros((1, cfg.cache_len, cfg.hidden_dim), dtype=np.float32)
+        vc = np.zeros((1, cfg.cache_len, cfg.hidden_dim), dtype=np.float32)
+        max_diff = 0.0
+        for _ in range(5):
+            xc = rng.normal(0.0, 1.0, size=(1, chunk_t, cfg.feat_dim)).astype(np.float32)
+            y_ref, cc, kc, vc = numpy_streaming_step(xc, cc, kc, vc, weights, cfg)
+            y_ox, _ = eng.step(xc)
+            max_diff = max(max_diff, float(np.max(np.abs(y_ref - y_ox))))
+        print(f"chunk_T={chunk_t} (5 chunks carried state) -> max_abs_diff={max_diff:.2e}")
+        assert max_diff < 1e-4
+```
+
+### 2.2 So sánh `Dynamic UINT8` vs `Static INT8 QDQ` (kèm biểu đồ `max_cache_drift`)
+
+```{python}
+import matplotlib.pyplot as plt
+from edge_asr.audio import StreamingLogMelExtractor, generate_synthetic_speech_wav
+from edge_asr.quantization import (
+    collect_streaming_calibration_inputs,
+    evaluate_streaming_quant_parity,
+    quantize_streaming_dynamic_uint8,
+    quantize_streaming_static_qdq,
+)
+
+ext = StreamingLogMelExtractor()
+calib_seqs = [ext.extract_offline(generate_synthetic_speech_wav(2.4, seed=10 + i)) for i in range(3)]
+eval_seqs = [ext.extract_offline(generate_synthetic_speech_wav(2.4, seed=100 + i)) for i in range(4)]
+
+with tempfile.TemporaryDirectory() as tmp:
+    td = Path(tmp)
+    fp32 = td / "asr_fp32.onnx"
+    dyn = td / "asr_dyn.onnx"
+    qdq = td / "asr_qdq.onnx"
+    build_stateful_streaming_asr_onnx(fp32, cfg=cfg, seed=42)
+    calib_inputs = collect_streaming_calibration_inputs(fp32, calib_seqs, chunk_frames=4, cfg=cfg)
+    quantize_streaming_dynamic_uint8(fp32, dyn)
+    quantize_streaming_static_qdq(fp32, qdq, calib_inputs)
+
+    r_dyn = evaluate_streaming_quant_parity(fp32, dyn, eval_seqs, chunk_frames=4, cfg=cfg)
+    r_qdq = evaluate_streaming_quant_parity(fp32, qdq, eval_seqs, chunk_frames=4, cfg=cfg)
+
+print(f"{'Mode':<15} {'Size(KB)':>8} {'Ratio':>6} {'Cosine':>8} {'KL Div':>8} {'Top-1':>7} {'CacheDrift':>11}")
+print("-" * 70)
+for label, r in [("Dynamic UINT8", r_dyn), ("Static QDQ", r_qdq)]:
+    print(
+        f"{label:<15} {r['quant_kb']:>8.2f} {r['compression_ratio']:>5.2f}x "
+        f"{r['mean_cosine_sim']:>8.5f} {r['mean_kl_div']:>8.5f} "
+        f"{r['top1_agreement']*100:>6.2f}% {r['max_cache_drift']:>11.5f}"
+    )
+
+fig, ax = plt.subplots(figsize=(7.2, 3.6))
+modes = ["Dynamic UINT8", "Static INT8 QDQ"]
+x = np.arange(2)
+ax.bar(x - 0.17, [r_dyn["top1_agreement"] * 100, r_qdq["top1_agreement"] * 100], 0.34, label="Top-1 Agreement (%)", color="#1b9e77")
+ax.bar(x + 0.17, [r_dyn["ctc_seq_agreement"] * 100, r_qdq["ctc_seq_agreement"] * 100], 0.34, label="CTC Exact Match (%)", color="#2b8cbe")
+ax.axhline(95.0, color="#b2182b", linestyle="--", lw=1.2, label="Release Gate 95%")
+ax.set_xticks(x)
+ax.set_xticklabels(modes)
+ax.set_ylim(0, 108)
+ax.set_ylabel("Tỷ lệ khớp (%)")
+ax.set_title("Độ khớp chuỗi Streaming sau khi lượng tử hóa INT8")
+ax.legend(fontsize=8.2, loc="lower right")
+ax.grid(axis="y", alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
+
+**Kết quả rút ra:** Cả hai chế độ đều giữ `cosine > 0.999` và vượt ngưỡng `>= 95%` Top-1, nhưng **`Dynamic UINT8`** giữ `Slice`/`Concat` của cache ở FP32 nên độ trôi cache nhỏ hơn khi chưa tinh chỉnh calibration dài.
+
+## 3. Ba bộ giải mã Streaming & Lõi C++20 Lock-Free
+
+### 3.1 Quy tắc gộp token qua biên chunk (CTC Greedy / Beam & RNN-T)
+
+Với chuỗi khung argmax `[1, 1] | [0, 1] | [2, 2]` chia thành 3 chunk:
+- **`prev_token`** bắt buộc phải giữ qua biên chunk (`chunk 1` kết thúc bằng `1`, `chunk 2` mở đầu bằng `0` (`<blk>`) nên ký tự `1` tiếp theo **được phát ra**, thành `[1, 1, 2]`).
+- Với **Transducer (RNN-T)** như `Gipformer 1.5`, mỗi encoder frame có thể phát nhiều token liên tiếp — do đó luôn đặt trần **`max_symbols_per_frame`** để chặn vòng lặp vô hạn nếu mô hình dự đoán sai không chịu phát `<blk>`.
+
+### 3.2 Lõi C++20 dùng chung (`native/include/edge_asr/`)
+
+Trên macOS, Linux và Android NDK, luồng đọc microphone (real-time thread) **không được** gọi `malloc/new` hay khóa `std::mutex` (dễ gây *priority inversion* và rớt tiếng). File `ring_buffer.hpp` cài đặt **`SpscAudioRingBuffer`** lock-free bằng:
+- Dung lượng lũy thừa của 2 để thay phép chia dư `%` bằng phép AND bit `idx & mask_`.
+- Tách `alignas(64)` cho `read_idx_` và `write_idx_` để tránh *false sharing* giữa cache line của CPU producer và consumer.
+- Đồng bộ **`memory_order_acquire` / `memory_order_release`** trên `std::atomic<std::size_t>`.
+
+Biên dịch và chạy thử trực tiếp trên macOS hoặc Linux:
+
+```bash
+cmake -B build-native -S native -DCMAKE_BUILD_TYPE=Release
+cmake --build build-native -j
+./build-native/edge_asr_cli
+# Kỳ vọng: edge_asr_cli | page_size=16384 | rtf=... | drops=0 | ctc_ok=1 | status=PASS
+```
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Bài 02)
+1. **Giữ `conv_cache = kernel_size - 1`** và **dùng negative tail `Slice[-N:]`** cho động chiều `T`.
+2. **Hiệu chuẩn QDQ bằng tensor cache thực tế** chạy qua nhiều chunk FP32.
+3. **Luôn chặn `max_symbols_per_frame`** trong vòng lặp RNN-T greedy trên thiết bị biên.
+4. **Dùng C++20 SPSC lock-free ring buffer (`alignas(64)`)** để audio callback không bao giờ bị nghẽn.
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Tính kích thước cache:** Một encoder 6 lớp có `hidden_dim = 256`, `kernel_size = 7`, `cache_len = 32` ở FP16. Tổng dung lượng `conv_cache + k_cache + v_cache` cho cả 6 lớp là bao nhiêu KB?
+2. **Thử sửa code:** Trong `streaming_model.py`, tại sao `conv_cache_out` phải lấy từ `h_cat[:, :, -4:]` thay vì chỉ lấy từ `h0_nct[:, :, -4:]`?
+3. **Hệ thống C++:** Tại sao trên `ring_buffer.hpp`, `write_idx_` dùng `memory_order_release` **sau** vòng lặp ghi mẫu `buffer_[...]`?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. Mỗi lớp: `conv = 256 × 6 × 2 = 3,072 B`; `K + V = 2 × 32 × 256 × 2 = 32,768 B`. Tổng 1 lớp = `35,840 B` → 6 lớp = `215,040 B` (`210.0 KiB`).
+2. Nếu chunk đầu vào quá ngắn (`T < 4`), `h0_nct` không đủ 4 frame quá khứ. Cắt từ `h_cat = concat(conv_cache_in, h0_nct)` đảm bảo luôn giữ đủ 4 frame mới nhất ngay cả khi `T = 1`.
+3. `memory_order_release` đảm bảo toàn bộ dữ liệu PCM mới trong `buffer_` đã hiển thị với thread consumer **trước khi** chỉ số `write_idx_` tăng lên — loại bỏ race condition mà không cần `std::mutex`.
+</details>
+
+**Bước tiếp theo:** Mở **[03 — Gipformer 1.5, Sherpa-ONNX & Android App](03-production-sherpa-vi-en-and-android.qmd)** để chạy thật mô hình tiếng Việt `ggroup-ai-lab/gipformer` và tìm hiểu ứng dụng Android hoàn chỉnh.
+
+## 5. Tài liệu tham khảo
+
+- Shi, Y., Wang, Y., Wu, C., et al. (2021). *Emformer: Efficient Memory Transformer Based Acoustic Model for Low Latency Streaming Speech Recognition*. ICASSP 2021.
+- Yao, Z., et al. (2024). *Zipformer: A faster and better encoder for automatic speech recognition*. ICLR 2024.
+- Graves, A. (2012). *Sequence Transduction with Recurrent Neural Networks*. arXiv:1211.3711.
+- ONNX Runtime Documentation — *Dynamic & Static QDQ Quantization (`onnxruntime.quantization`)*.

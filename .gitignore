@@ -1,0 +1,27 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+artifacts/
+models/
+build/
+build-*/
+_site/
+.quarto/
+.DS_Store
+*.egg-info/
+dist/
+
+# Android local build & downloaded binaries
+android/.gradle/
+android/build/
+android/app/build/
+android/app/libs/*.aar
+android/.cxx/
+android/local.properties
+*.apk
+*.aab
+*.tar.bz2
+*.onnx
+*.wav

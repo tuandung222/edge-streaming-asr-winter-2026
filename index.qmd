@@ -1,0 +1,41 @@
+---
+title: "Edge Streaming ASR — macOS · Linux · Android (16 KB)"
+subtitle: "Từ nguyên lý stateful ONNX/INT8 & lõi C++20 đến Gipformer 1.5 tiếng Việt và Android APK build tự động qua CI"
+---
+
+::: {.callout-note}
+## Một dự án, trọn vẹn cả 3 hướng tiếp cận
+Thay vì chỉ làm một script gọi API đóng sẵn, repo **`edge-streaming-asr-winter-2026`** kết nối toàn bộ chuỗi kỹ thuật **Streaming ASR trên thiết bị biên**:
+
+1. **Hướng A — Production Prototype:** Tích hợp **`sherpa-onnx` (`v2.0.4`)**, chạy thật mô hình tiếng Việt **`g-group-ai-lab/gipformer1.5-68M-rnnt-streaming`** (`~69 MiB` INT8, chunk `640 ms`, true streaming) và **`zipformer-vi-30M-int8`** (`~32 MiB` + `2.2 MiB` Silero VAD v5).
+2. **Hướng B — From-Scratch Deep Systems:** Tự xây encoder **Causal Depthwise-Conv + Rolling KV-Cache Attention** xuất thẳng **ONNX IR=9 opset=17**, lượng tử hóa **Dynamic UINT8 & Static INT8 QDQ**, cài đặt **CTC Greedy / Prefix Beam / RNN-T Greedy**, và lõi **C++20 lock-free SPSC Ring Buffer** dùng chung trên cả 3 hệ điều hành.
+3. **Hướng C — Hybrid Benchmark, Release Gate & Android APK:** Đo **RTF, Chunk `p50/p95/p99`, Peak RSS, WER/CER chuẩn tiếng Việt NFC**, chặn phát hành tự động (**fail-closed**) và **GitHub Actions tự biên dịch file `app-debug.apk`** kèm kiểm tra chuẩn trang **`16 KB` (`0x4000`)**.
+:::
+
+## Kiến trúc tổng thể đa nền tảng
+
+```{mermaid}
+flowchart LR
+    MIC["Mic / WAV 16 kHz<br/>(PCM16)"] --> RB["Lock-free SPSC Ring Buffer<br/>(C++20 / DirectByteBuffer)"]
+    RB --> MEL["Causal Log-Mel Fbank (80-bin)<br/>& Silero VAD v5"]
+    MEL --> ENC["Stateful Streaming Encoder<br/>(Gipformer 68M / Zipformer / Custom ONNX)"]
+    ENC --> DEC["CTC / RNN-T Decoder<br/>+ Kaldi Rules 1/2/3 Endpointing"]
+    DEC --> UI["Caption Partial / Final<br/>(macOS · Linux · Android Compose)"]
+    DEC --> GATE["Release Gate (fail-closed)<br/>RTF · p95 · Cosine/KL · WER NFC"]
+```
+
+## Lộ trình 4 bài chuyên sâu
+
+| Tài liệu | Nội dung cốt lõi | Thực hành / Kiểm chứng |
+| --- | --- | --- |
+| [01 — Kiến trúc Streaming ASR](docs/01-streaming-asr-architecture.qmd) | True Chunk-wise vs VAD-Segmented vs Whisper giả streaming, phân rã độ trễ, Log-Mel Fbank overlap-save | Biểu đồ sai số streaming vs offline (`< 1e-5`) |
+| [02 — Stateful ONNX, INT8 & C++20](docs/02-from-scratch-stateful-onnx-and-cpp.qmd) | `conv_cache` + rolling KV-cache, INT8 QDQ cache drift, CTC/RNN-T decoders, SPSC ring buffer C++20 | `labs/lab01_from_scratch_streaming_and_quant.py` |
+| [03 — Gipformer 1.5, Sherpa-ONNX & Android](docs/03-production-sherpa-vi-en-and-android.qmd) | Đánh giá & chạy thật **`ggroup-ai-lab/gipformer`**, so sánh 4 model, Kotlin + Compose + NDK 16 KB | `labs/lab02_production_sherpa_vi_benchmark.py` |
+| [04 — Benchmark & Release Gate](docs/04-benchmarking-and-release-gate.qmd) | RTF, `p50/p95/p99`, Peak RSS macOS vs Linux, WER/CER tiếng Việt NFC, pipeline fail-closed | [Báo cáo Release Gate tự động](reports/latest-release-gate.qmd) |
+
+## Khóa học đồng bộ (`winter-2026` — `tuandung222`)
+
+- **LLM Data Engineering Foundations:** <https://tuandung222.github.io/llm-data-engineering-foundations-winter-2026/>
+- **Speech Data Engineering Foundations (ASR & TTS):** <https://tuandung222.github.io/speech-data-engineering-foundations-winter-2026/>
+- **On-Device AI on Android Foundations:** <https://tuandung222.github.io/on-device-ai-android-foundations-winter-2026/>
+- **Edge Streaming ASR (macOS · Linux · Android):** <https://tuandung222.github.io/edge-streaming-asr-winter-2026/>

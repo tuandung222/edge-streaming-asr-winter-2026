@@ -1,0 +1,54 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - index.qmd
+    - "docs/*.qmd"
+    - "reports/*.qmd"
+
+website:
+  title: "Edge Streaming ASR — macOS · Linux · Android"
+  site-url: "https://tuandung222.github.io/edge-streaming-asr-winter-2026/"
+  repo-url: "https://github.com/tuandung222/edge-streaming-asr-winter-2026"
+  repo-actions: [source, issue]
+  page-navigation: true
+  search: true
+  navbar:
+    left:
+      - text: "Trang chủ"
+        href: index.qmd
+      - text: "Kiến trúc"
+        href: docs/01-streaming-asr-architecture.qmd
+      - text: "Từ lõi ONNX & C++"
+        href: docs/02-from-scratch-stateful-onnx-and-cpp.qmd
+      - text: "Gipformer & Android"
+        href: docs/03-production-sherpa-vi-en-and-android.qmd
+      - text: "Benchmark & Gate"
+        href: docs/04-benchmarking-and-release-gate.qmd
+      - text: "Release Gate"
+        href: reports/latest-release-gate.qmd
+  sidebar:
+    style: "docked"
+    contents:
+      - index.qmd
+      - section: "Tài liệu kỹ thuật chuyên sâu"
+        contents:
+          - docs/01-streaming-asr-architecture.qmd
+          - docs/02-from-scratch-stateful-onnx-and-cpp.qmd
+          - docs/03-production-sherpa-vi-en-and-android.qmd
+          - docs/04-benchmarking-and-release-gate.qmd
+      - section: "Báo cáo tự động"
+        contents:
+          - reports/latest-release-gate.qmd
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    toc: true
+    code-copy: true
+    code-fold: false
+
+execute:
+  warning: false
+  echo: true

@@ -1,0 +1,185 @@
+---
+title: "04 — Benchmark, WER/CER Tiếng Việt & Release Gate Fail-Closed"
+subtitle: "Đo RTF, Chunk p50/p95/p99, Peak RSS (macOS vs Linux), chuẩn hóa Unicode NFC & chặn phát hành tự động"
+---
+
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~1.5 giờ · **Kiến thức tiên quyết** [Bài 01](01-streaming-asr-architecture.qmd)–[03](03-production-sherpa-vi-en-and-android.qmd) · **Báo cáo CI mới nhất:** [Latest Release Gate](../reports/latest-release-gate.qmd)
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Tính và diễn giải đúng bộ chỉ số sản xuất cho Streaming ASR: **`RTF` (gồm cả `flush_infer_ms`)**, **Chunk latency `p50/p95/p99`**, **First-Token Latency**, **Endpoint Latency**, và **Peak RSS**.
+- Tránh **2 bẫy đo lường tinh vi**: (1) sai đơn vị `ru_maxrss` giữa macOS (bytes) và Linux (KiB); (2) lệch chuẩn Unicode **`NFC` vs `NFD`** làm WER tiếng Việt sai giả dù câu chữ nhìn giống hệt nhau!
+- Chạy và kiểm tra pipeline **`release_gate.py`** theo cơ chế **fail-closed** (từ chối `NaN`, giá trị âm, tràn ngưỡng `RTF` / `p95` / `top1` / `max_fbank_stream_diff` bằng `sys.exit(1)`).
+:::
+
+## 1. Tại sao không được chỉ báo cáo mỗi `mean` latency hay `WER`?
+
+Một hệ thống Streaming ASR trên thiết bị biên có thể có `RTF trung bình = 0.18` nhưng vẫn khiến người dùng thấy giật lag và rớt chữ vì:
+
+1. **Đuôi độ trễ (`chunk p95 / p99`):** Chỉ cần 1 chunk `100 ms` gặp thu gom rác JVM hoặc chuyển nhân `big → Little` mất `180 ms` là audio callback có nguy cơ tràn ring buffer.
+2. **Đo `Peak RSS` sai hệ điều hành:** Hàm POSIX `resource.getrusage(RUSAGE_SELF).ru_maxrss` trả về **bytes trên macOS** nhưng trả về **KiB trên Linux**. Nếu chia cứng cho `1024` mà không kiểm tra `sys.platform`, số đo trên macOS sẽ bị phóng đại gấp **1,024 lần**! (Hàm `get_peak_rss_mib()` trong `src/edge_asr/metrics.py` đã xử lý chuẩn cả hai.)
+3. **Bẫy Unicode tiếng Việt (`NFC` vs `NFD`):** Trên macOS, tên file hoặc chuỗi đầu vào đôi khi lưu ở dạng **tổ hợp (`NFD`)** — chữ `ệ` là 3 mã điểm Unicode riêng thay vì 1 mã điểm dựng sẵn (`NFC`). Nếu so khớp WER/CER trực tiếp mà không chuẩn hóa `unicodedata.normalize("NFC", text)`, `CER` sẽ vọt sai dù mắt thường đọc y hệt!
+4. **Bỏ sót chi phí flush cuối câu:** Như đã phát hiện thực tế trên `vi-zipformer-30m-int8` ở Bài 03, nếu chỉ cộng thời gian trong vòng lặp chunk mà quên cộng `vad.flush()` (`28.8–33.3 ms`), `RTF` sẽ bị đánh giá thấp gần **4 lần** (`0.00227` thay vì `0.00886`).
+
+::: {.callout-warning}
+## Ba bẫy đo lường âm thầm làm sai lệch kết luận kỹ thuật
+1. **Lệch chuẩn Unicode (`NFD` vs `NFC`):** Chuỗi tiếng Việt tách dấu trên macOS làm `WER`/`CER` tăng giả nếu quên `unicodedata.normalize("NFC", text)`.
+2. **Sai đơn vị `ru_maxrss` giữa macOS và Linux:** macOS trả về **bytes**, Linux trả về **KiB** — chia nhầm hệ số làm `Peak RSS` lệch `1,024 lần`.
+3. **Bỏ sót `flush_infer_ms` ở cuối luồng:** Ở chế độ `VAD-Segmented`, toàn bộ tải decode dồn vào `vad.flush()`, nên `RTF` thiếu flush sẽ thấp hơn thực tế tới `~4 lần`.
+:::
+
+```{mermaid}
+flowchart LR
+    MEL["1. Causal Fbank Parity<br/>(diff <= 1e-4)"] --> ONNX["2. Stateful ONNX Export<br/>(conv + rolling KV cache)"]
+    ONNX --> Q["3. Dyn UINT8 & Static QDQ<br/>(cosine, KL, top1, cache_drift)"]
+    Q --> RTF["4. Chunk RTF & p95<br/>(RTF <= 0.25, p95 <= 25 ms)"]
+    RTF --> AUD["5. 12-check C++20 & Android<br/>(lock-free, 16 KB, R8, API 34+)"]
+    AUD --> GATE{"6. Release Gate<br/>(fail-closed exit 1)"}
+```
+
+### Bảng ngân sách độ trễ tham chiếu (`160 ms` vs `640 ms` chunk)
+
+Để biết hệ thống có đạt cảm giác "realtime" với người dùng cuối hay không, hãy cộng đủ **4 thành phần nối tiếp** trong `End-to-End First-Token Latency`:
+
+| Thành phần độ trễ | Mô hình chunk ngắn (`160 ms`) | `Gipformer 1.5` (chunk `640 ms`) | `VAD-Segmented` (`Vi-30M`) |
+| --- | ---: | ---: | ---: |
+| 1. Thu âm phần cứng (`AudioRecord` / hop) | `~100 ms` | `~100 ms` | `~100 ms` |
+| 2. Đợi đủ chunk encoder / độ dài cả câu | `~160 ms` | `~640 ms` | `~3,500–5,000 ms` (chờ nghỉ câu) |
+| 3. Suy luận ONNX (`p95` trên CPU) | `~5–20 ms` | `~9–11 ms` (Apple Silicon) / `~40–90 ms` (ARM64 tầm trung) | `~28–33 ms` khi flush |
+| 4. Truyền UI / vẽ khung hình Compose | `~16 ms` (60 Hz) | `~16 ms` | `~16 ms` |
+| **Tổng cảm nhận chữ đầu tiên** | **`~280–300 ms`** | **`~770–850 ms`** *(khớp số đo `811 ms`!)* | **`~4.0–5.1 s`** |
+
+## 2. Cấu trúc `ReleaseManifest` & Ngưỡng kiểm duyệt mặc định
+
+Mỗi lần chạy `make release-gate` (hoặc trên CI `deploy-docs.yml`), `src/edge_asr/release_gate.py` xuất ra đồng thời `artifacts/release_manifest.json` và báo cáo markdown `reports/latest-release-gate.qmd`:
+
+| Trường / Ngưỡng trong `ReleaseGateThresholds` | Giá trị mặc định | Mục đích kỹ thuật |
+| --- | ---: | --- |
+| `min_cosine_sim` | `0.985` | Đảm bảo logits INT8 giữ đúng hướng vector FP32 qua toàn bộ chuỗi chunk |
+| `max_kl_div` | `0.05` | Chặn phân phối xác suất softmax bị méo nặng sau lượng tử hóa |
+| `min_top1_agreement` | `0.95` | Đảm bảo tối thiểu `95%` khung giữ nguyên token xác suất cao nhất |
+| `max_model_size_mb` | `50.0 MB` | Giới hạn dung lượng artifact mô hình demo/gate Track B trên CI |
+| `max_rtf` | `0.25` | Dự phòng tối thiểu `4x` tốc độ realtime trên CPU để chịu đựng tải nền & hạ xung |
+| `max_chunk_p95_ms` | `25.0 ms` | Ngăn chặn các đỉnh trễ đột ngột làm tràn ring buffer `AudioRecord` |
+| `max_fbank_stream_diff` | `1e-4` | Bảo toàn đồng nhất tuyệt đối giữa Log-Mel streaming causal và offline |
+
+## 3. Thực hành: WER/CER tiếng Việt NFC & Kiểm thử Release Gate
+
+### 3.1 Thí nghiệm chứng minh bẫy `NFD` vs `NFC` trên câu tiếng Việt
+
+```{python}
+import unicodedata
+from edge_asr.metrics import compute_cer, compute_wer
+
+ref = "Hóa đơn tháng mười hai đã thanh toán."
+hyp_nfd = unicodedata.normalize("NFD", "hóa đơn tháng mười hai đã thanh toán")
+hyp_tone_err = "hòa đơn tháng mười hai đã thanh toán"
+
+print(f"Độ dài chuỗi thô: ref(NFC)={len(ref)} vs hyp(NFD)={len(hyp_nfd)}")
+print(f"So sánh KHÔNG chuẩn hóa NFD==NFC : {ref.lower().rstrip('.') == hyp_nfd}")
+print(f"WER (NFC-normalized, NFD input)  : {compute_wer(ref, hyp_nfd)}")
+print(f"CER (NFC-normalized, NFD input)  : {compute_cer(ref, hyp_nfd)}")
+print(f"WER (sai 1 dấu thanh hóa->hòa)   : {compute_wer(ref, hyp_tone_err)}")
+print(f"CER (sai 1 dấu thanh hóa->hòa)   : {compute_cer(ref, hyp_tone_err)}")
+```
+
+**Kết quả rút ra:** Dù `hyp_nfd` dài hơn về số byte/ký tự do tách dấu tổ hợp, hàm `compute_wer` và `compute_cer` sau khi chuẩn hóa `NFC` cho kết quả chuẩn **`0.0`**. Trong khi đó, chỉ sai 1 dấu thanh (`hóa` → `hòa`) làm **`WER = 12.5%`** — minh họa rõ vì sao bộ đánh giá tiếng Việt bắt buộc giữ nguyên dấu thanh khi tính WER/CER.
+
+### 3.2 Chạy `evaluate_streaming_gate` trên 6 tình huống lỗi & Biểu đồ ngưỡng
+
+```{python}
+import tempfile
+from pathlib import Path
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_asr.audio import StreamingLogMelExtractor, generate_synthetic_speech_wav
+from edge_asr.release_gate import ReleaseGateThresholds, evaluate_streaming_gate
+from edge_asr.streaming_model import (
+    StatefulOnnxStreamingEngine,
+    StreamingModelConfig,
+    build_stateful_streaming_asr_onnx,
+)
+
+th = ReleaseGateThresholds()
+cases = [
+    ("Pass candidate", dict(cosine_sim=0.9997, kl_div=0.0005, top1_agreement=0.99, model_size_mb=0.1, chunk_p95_ms=0.12, rtf=0.003, fbank_diff=1e-7)),
+    ("RTF too slow", dict(cosine_sim=0.9997, kl_div=0.0005, top1_agreement=0.99, model_size_mb=0.1, chunk_p95_ms=0.12, rtf=0.42, fbank_diff=1e-7)),
+    ("p95 spike", dict(cosine_sim=0.9997, kl_div=0.0005, top1_agreement=0.99, model_size_mb=0.1, chunk_p95_ms=42.0, rtf=0.05, fbank_diff=1e-7)),
+    ("Top-1 drop", dict(cosine_sim=0.9992, kl_div=0.0020, top1_agreement=0.91, model_size_mb=0.1, chunk_p95_ms=0.12, rtf=0.003, fbank_diff=1e-7)),
+    ("Fbank drift", dict(cosine_sim=0.9997, kl_div=0.0005, top1_agreement=0.99, model_size_mb=0.1, chunk_p95_ms=0.12, rtf=0.003, fbank_diff=5e-2)),
+    ("NaN metric", dict(cosine_sim=float("nan"), kl_div=0.0005, top1_agreement=0.99, model_size_mb=0.1, chunk_p95_ms=0.12, rtf=0.003, fbank_diff=1e-7)),
+]
+
+print(f"{'Case':<16} {'Status':<6} Failed Checks")
+print("-" * 60)
+for label, kw in cases:
+    res = evaluate_streaming_gate(**kw, thresholds=th)
+    bad = ", ".join(k for k, ok in res.checks.items() if not ok) or "-"
+    print(f"{label:<16} {'PASS' if res.passed else 'FAIL':<6} {bad}")
+
+# Minh họa phân bố latency chunk thực tế trên mô hình Track B
+ext = StreamingLogMelExtractor()
+feats = ext.extract_offline(generate_synthetic_speech_wav(3.2, seed=7))
+cfg = StreamingModelConfig()
+with tempfile.TemporaryDirectory() as tmp:
+    p = Path(tmp) / "m.onnx"
+    build_stateful_streaming_asr_onnx(p, cfg=cfg, seed=7)
+    eng = StatefulOnnxStreamingEngine(p, cfg=cfg)
+    lats = [eng.step(feats[i : i + 4])[1] for i in range(0, feats.shape[0], 4)]
+
+p50, p95 = float(np.percentile(lats, 50)), float(np.percentile(lats, 95))
+fig, ax = plt.subplots(figsize=(7.6, 3.6))
+ax.plot(range(len(lats)), lats, marker="o", ms=3.5, lw=1.6, color="#2b8cbe", label="Chunk latency (ms)")
+ax.axhline(p50, color="#1b9e77", linestyle="--", label=f"p50 = {p50:.3f} ms")
+ax.axhline(p95, color="#b2182b", linestyle=":", label=f"p95 = {p95:.3f} ms")
+ax.set_xlabel("Chunk index (mỗi chunk 4 frame = 40 ms audio)")
+ax.set_ylabel("Thời gian suy luận (ms)")
+ax.set_title("Độ trễ theo từng chunk của Stateful ONNX Streaming (Track B)")
+ax.legend(fontsize=8.2)
+ax.grid(True, alpha=0.25)
+fig.tight_layout()
+plt.show()
+```
+
+### 3.3 Sổ tay xử lý nhanh các sự cố đo lường & triển khai
+
+| Triệu chứng gặp phải | Nguyên nhân gốc rễ thường gặp | Cách xác minh & khắc phục |
+| --- | --- | --- |
+| `RTF` của `VAD-Segmented` đẹp bất thường (`~0.002`) | Quên tính thời gian `vad.flush()` sau khi hết luồng audio | Gọi `tracker.record_flush(infer_ms)` và kiểm tra trường `flush_infer_ms` trong JSON |
+| `WER` tiếng Việt tăng vọt dù mắt thường đọc giống hệt | Chuỗi tham chiếu ở dạng `NFC` còn hypothesis ở dạng `NFD` (hay gặp trên macOS) | Luôn chạy `unicodedata.normalize("NFC", text)` trước khi tách từ/ký tự |
+| `Peak RSS` trên macOS báo hàng chục hoặc hàng trăm GB | Chia nhầm `ru_maxrss` cho `1024` thay vì `1024 * 1024` trên Darwin | Dùng `get_peak_rss_mib()` (phân nhánh theo `sys.platform == "darwin"`) |
+| Ứng dụng Android crash `SIGBUS` ngay khi khởi tạo recognizer | File `.onnx` tải dở dang do mất mạng rồi bị `mmap()` đọc thẳng | Tải vào `.part` → `fsync()` → xác thực `SHA-256` → `ATOMIC_MOVE` |
+| Google Play từ chối `.aab`/`.apk` trên thiết bị ARM64 mới | Có ít nhất 1 file `.so` căn lề `LOAD` dưới `0x4000` (`16 KB`) | Chạy `llvm-readelf -lW` cho mọi `lib/arm64-v8a/*.so` trong CI |
+
+### 3.4 Giới hạn thực tế của số đo CPU runner
+
+Số đo `RTF` và `chunk p95` trên runner GitHub Actions (macOS/Linux) dùng để **bắt suy giảm hiệu năng tương đối giữa hai commit** và kiểm chứng kiến trúc. Để chốt khả năng chạy bền vững, nhiệt độ vỏ máy và mức tiêu thụ pin trước khi phát hành, luôn chạy kiểm thử `app-debug.apk` (tải từ artifact CI) trên **điện thoại Android thật** hoặc **Android Device Streaming**.
+
+::: {.callout-tip}
+## Quy tắc nhớ nhanh (Cheat Sheet — Bài 04)
+1. **Giữ `RTF <= 0.25` (gồm cả `flush_infer_ms`) và theo dõi `chunk p95/p99`**, không chỉ nhìn giá trị trung bình.
+2. **Xử lý `ru_maxrss` theo từng hệ điều hành** (`macOS = bytes`, `Linux = KiB`).
+3. **Luôn chuẩn hóa Unicode `NFC` nhưng giữ nguyên dấu thanh tiếng Việt** khi tính WER/CER.
+4. **Release Gate phải fail-closed:** `NaN`, số âm, vô cực, hoặc thiếu bất kỳ điều kiện nào ⇒ `sys.exit(1)`.
+:::
+
+## 4. Bài tập tự kiểm tra
+
+1. **Chẩn đoán số liệu:** Trên CI Linux, `ru_maxrss` trả về `153600`. Con số này tương đương bao nhiêu `MiB`? Nếu cùng con số đó xuất hiện trên macOS thì là bao nhiêu `KiB`?
+2. **Cảnh báo chất lượng:** Vì sao một câu *"một trăm năm mươi"* vs *"150"* làm WER vọt lên `100%` nếu thiếu bước text normalization (ITN/TN) trong tập đánh giá?
+3. **Thiết kế CI:** Vì sao repo này tách `ci-python-cpp.yml` (macOS + Linux, không cần SDK Android) khỏi `build-android-apk.yml` (Ubuntu + NDK r27+)?
+
+<details>
+<summary>Gợi ý & Đáp án kiểm chứng</summary>
+
+1. Trên Linux (`KiB`): `153600 / 1024 = 150.0 MiB`. Trên macOS (`bytes`): `153600 / 1024 = 150.0 KiB` (~`0.15 MiB`).
+2. `compute_wer` so khớp từng từ đã chuẩn hóa NFC; chữ số `"150"` khác chuỗi âm tiết `"một trăm năm mươi"` nên sinh 3 lỗi thay thế/xóa. Với benchmark sản xuất thực thụ (như bộ test của `gipformer`), cần thêm bước chuyển số sang dạng đọc nói trước khi tính WER.
+3. Tách riêng giúp phản hồi Python/C++ siêu nhanh (~15–30s trên cả macOS & Linux) và cô lập hoàn toàn bước tải Android SDK/NDK/Gradle nặng (~2–4 phút) kèm kiểm tra `llvm-readelf` 16 KB trên `.apk`.
+</details>
+
+## 5. Tài liệu tham khảo
+
+- `k2-fsa/sherpa-onnx` — *Benchmarking RTF & Streaming Metrics*.
+- `ggroup-ai-lab/gipformer` — *Vietnamese ASR Normalization & Multi-Domain WER Protocol*.
+- POSIX `getrusage(2)` — *Platform units of `ru_maxrss` on Darwin vs Linux*.
+- Unicode Standard Annex #15 — *Unicode Normalization Forms (`NFC` vs `NFD`)*.

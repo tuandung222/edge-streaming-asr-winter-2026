@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "edge-streaming-asr-winter-2026"
+version = "0.1.0"
+authors = [{ name = "tuandung222" }]
+description = "Cross-platform Streaming ASR deployment toolkit (macOS, Linux, Android 16 KB): sherpa-onnx v2.0.4, from-scratch stateful ONNX + INT8 + C++20 core, and fail-closed Release Gate"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "numpy>=1.26.0",
+    "onnx>=1.16.0",
+    "onnxruntime>=1.19.0",
+    "pydantic>=2.9.0",
+    "pyyaml>=6.0.2",
+    "matplotlib>=3.9.0",
+    "jupyter>=1.1.0",
+    "ipykernel>=6.29.0",
+]
+
+[project.optional-dependencies]
+# sherpa-onnx >= 1.13 splits native libs (incl. libonnxruntime) into sherpa-onnx-core via a
+# Dynamic wheel field that uv does not auto-resolve, so pin both packages explicitly.
+production = ["sherpa-onnx>=1.12.0", "sherpa-onnx-core>=1.12.0"]
+mic = ["sounddevice>=0.5.0"]
+
+[project.scripts]
+edge-asr = "edge_asr.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/edge_asr"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
