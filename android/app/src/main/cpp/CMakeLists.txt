@@ -9,7 +9,7 @@ add_library(edge_asr_jni SHARED jni_audio_bridge.cpp)
 
 # Reuse the exact same lock-free C++20 SPSC ring buffer header as macOS/Linux CLI.
 target_include_directories(edge_asr_jni PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../native/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../native/include
 )
 
 target_compile_options(edge_asr_jni PRIVATE -Wall -Wextra -O2)
