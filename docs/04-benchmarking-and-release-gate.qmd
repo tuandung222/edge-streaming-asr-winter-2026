@@ -29,12 +29,26 @@ Một hệ thống Streaming ASR trên thiết bị biên có thể có `RTF tru
 :::
 
 ```{mermaid}
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart LR
-    MEL["1. Causal Fbank Parity<br/>(diff <= 1e-4)"] --> ONNX["2. Stateful ONNX Export<br/>(conv + rolling KV cache)"]
-    ONNX --> Q["3. Dyn UINT8 & Static QDQ<br/>(cosine, KL, top1, cache_drift)"]
-    Q --> RTF["4. Chunk RTF & p95<br/>(RTF <= 0.25, p95 <= 25 ms)"]
-    RTF --> AUD["5. 12-check C++20 & Android<br/>(lock-free, 16 KB, R8, API 34+)"]
-    AUD --> GATE{"6. Release Gate<br/>(fail-closed exit 1)"}
+    classDef dsp fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
+    classDef model fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef perf fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#92400E
+    classDef gate fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#9F1239
+
+    subgraph P1["Parity Toán học"]
+        MEL["1. Causal Fbank Parity<br/>(diff <= 1e-4)"]:::dsp
+        ONNX["2. Stateful ONNX Export<br/>(conv + rolling KV cache)"]:::model
+        Q["3. Dyn UINT8 & Static QDQ<br/>(cos >= 0.985 · KL <= 0.05)"]:::model
+    end
+
+    subgraph P2["Hiệu năng & An toàn"]
+        RTF["4. Chunk RTF & p95<br/>(RTF <= 0.25 · p95 <= 25 ms)"]:::perf
+        AUD["5. 12-check C++20 & Android<br/>(lock-free · 16 KB · R8 · API 34+)"]:::perf
+        GATE{"6. Release Gate<br/>(fail-closed exit 1)"}:::gate
+    end
+
+    MEL --> ONNX --> Q --> RTF --> AUD --> GATE
 ```
 
 ### Bảng ngân sách độ trễ tham chiếu (`160 ms` vs `640 ms` chunk)
@@ -93,12 +107,15 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from edge_asr.audio import StreamingLogMelExtractor, generate_synthetic_speech_wav
+from edge_asr.plotting import PALETTE, add_badge, apply_publication_style, style_axes
 from edge_asr.release_gate import ReleaseGateThresholds, evaluate_streaming_gate
 from edge_asr.streaming_model import (
     StatefulOnnxStreamingEngine,
     StreamingModelConfig,
     build_stateful_streaming_asr_onnx,
 )
+
+apply_publication_style()
 
 th = ReleaseGateThresholds()
 cases = [
@@ -125,19 +142,50 @@ with tempfile.TemporaryDirectory() as tmp:
     p = Path(tmp) / "m.onnx"
     build_stateful_streaming_asr_onnx(p, cfg=cfg, seed=7)
     eng = StatefulOnnxStreamingEngine(p, cfg=cfg)
-    lats = [eng.step(feats[i : i + 4])[1] for i in range(0, feats.shape[0], 4)]
+    lats = np.array([eng.step(feats[i : i + 4])[1] for i in range(0, feats.shape[0], 4)])
 
-p50, p95 = float(np.percentile(lats, 50)), float(np.percentile(lats, 95))
-fig, ax = plt.subplots(figsize=(7.6, 3.6))
-ax.plot(range(len(lats)), lats, marker="o", ms=3.5, lw=1.6, color="#2b8cbe", label="Chunk latency (ms)")
-ax.axhline(p50, color="#1b9e77", linestyle="--", label=f"p50 = {p50:.3f} ms")
-ax.axhline(p95, color="#b2182b", linestyle=":", label=f"p95 = {p95:.3f} ms")
-ax.set_xlabel("Chunk index (mỗi chunk 4 frame = 40 ms audio)")
-ax.set_ylabel("Thời gian suy luận (ms)")
-ax.set_title("Độ trễ theo từng chunk của Stateful ONNX Streaming (Track B)")
-ax.legend(fontsize=8.2)
-ax.grid(True, alpha=0.25)
-fig.tight_layout()
+p50, p95, p99 = float(np.percentile(lats, 50)), float(np.percentile(lats, 95)), float(np.percentile(lats, 99))
+cx = np.arange(len(lats))
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.3, 4.35))
+
+# Left: Per-chunk latency trace with p50-p95 band & warm-up highlight
+ax1.fill_between(cx, p50, p95, color=PALETTE["blue"], alpha=0.12, label="Dải p50–p95")
+ax1.plot(cx, lats, lw=1.45, color=PALETTE["blue"], marker="o", ms=2.8, markevery=4, label="Chunk latency (ms)")
+ax1.scatter([0], [lats[0]], s=80, color=PALETTE["amber"], edgecolor="#FFFFFF", lw=0.9, zorder=6, label="Warm-up chunk #0")
+ax1.axhline(p50, color=PALETTE["emerald"], linestyle="--", lw=1.2)
+ax1.axhline(p95, color=PALETTE["rose"], linestyle=":", lw=1.35)
+ax1.axhline(p99, color=PALETTE["navy"], linestyle="-.", lw=1.0, alpha=0.7)
+style_axes(ax1, title="Độ trễ từng chunk (Track B · ONNX)", subtitle="Mỗi chunk gồm 4 frame = 40 ms audio · Warm-up tách riêng", xlabel="Chỉ số chunk", ylabel="Thời gian suy luận (ms)", grid_axis="both")
+add_badge(ax1, f"p50 = {p50:.3f} ms\np95 = {p95:.3f} ms\np99 = {p99:.3f} ms", x=0.98, y=0.95, color=PALETTE["navy"])
+ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), ncol=2, fontsize=7.2)
+
+# Right: Stacked Horizontal End-to-End First-Token Latency Budget (ms)
+labels_b = ["VAD-Segmented\n(Vi-30M)", "True Streaming\n(Gipformer 640 ms)", "Chunk ngắn\n(160 ms target)"]
+capture = np.array([100.0, 100.0, 100.0])
+wait_algo = np.array([4500.0, 640.0, 160.0])
+compute = np.array([33.0, 56.0, 15.0])
+ui_frame = np.array([16.0, 16.0, 16.0])
+totals = capture + wait_algo + compute + ui_frame
+yb = np.arange(len(labels_b))
+bh = 0.50
+
+ax2.barh(yb, capture, bh, color=PALETTE["teal"], edgecolor="#FFFFFF", lw=0.7, label="Thu âm mic (100 ms)")
+ax2.barh(yb, wait_algo, bh, left=capture, color=PALETTE["blue"], edgecolor="#FFFFFF", lw=0.7, label="Đợi chunk / hết câu")
+ax2.barh(yb, compute, bh, left=capture + wait_algo, color=PALETTE["amber"], edgecolor="#FFFFFF", lw=0.7, label="Suy luận ONNX")
+ax2.barh(yb, ui_frame, bh, left=capture + wait_algo + compute, color=PALETTE["violet"], edgecolor="#FFFFFF", lw=0.7, label="Vẽ UI Compose (16 ms)")
+
+for i, tot in enumerate(totals):
+    ax2.text(tot + 110, yb[i], f"~{tot:.0f} ms", va="center", ha="left", fontsize=8.0, fontweight="bold", color=PALETTE["navy"])
+
+style_axes(ax2, title="Ngân sách độ trễ chữ đầu tiên (E2E)", subtitle="Cộng nối tiếp 4 thành phần · Đơn vị ms (tổng ghi phải)", xlabel="Độ trễ cộng dồn (ms)", grid_axis="x")
+ax2.set_yticks(yb)
+ax2.set_yticklabels(labels_b, fontsize=8.2, fontweight="bold")
+ax2.set_xlim(0, 5850)
+ax2.legend(loc="upper right", fontsize=7.3)
+
+fig.tight_layout(w_pad=2.4)
+fig.subplots_adjust(bottom=0.24)
 plt.show()
 ```
 

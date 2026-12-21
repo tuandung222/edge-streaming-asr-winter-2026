@@ -15,13 +15,37 @@ Thay vì chỉ làm một script gọi API đóng sẵn, repo **`edge-streaming-
 ## Kiến trúc tổng thể đa nền tảng
 
 ```{mermaid}
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart LR
-    MIC["Mic / WAV 16 kHz<br/>(PCM16)"] --> RB["Lock-free SPSC Ring Buffer<br/>(C++20 / DirectByteBuffer)"]
-    RB --> MEL["Causal Log-Mel Fbank (80-bin)<br/>& Silero VAD v5"]
-    MEL --> ENC["Stateful Streaming Encoder<br/>(Gipformer 68M / Zipformer / Custom ONNX)"]
-    ENC --> DEC["CTC / RNN-T Decoder<br/>+ Kaldi Rules 1/2/3 Endpointing"]
-    DEC --> UI["Caption Partial / Final<br/>(macOS · Linux · Android Compose)"]
-    DEC --> GATE["Release Gate (fail-closed)<br/>RTF · p95 · Cosine/KL · WER NFC"]
+    classDef audio fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#92400E
+    classDef ui fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    classDef gate fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#9F1239
+
+    subgraph IN["1 · Thu âm & Đệm"]
+        MIC["Mic / WAV 16 kHz<br/>(PCM16 · chunk 100 ms)"]:::audio
+        RB["Lock-free SPSC Ring Buffer<br/>(C++20 · 2 DirectByteBuffers)"]:::audio
+    end
+
+    subgraph DSP["2 · Đặc trưng & VAD"]
+        MEL["Causal Log-Mel Fbank<br/>(80-bin · overlap-save)"]:::state
+        VAD["Silero VAD v5<br/>(2.2 MiB ONNX)"]:::state
+    end
+
+    subgraph ASR["3 · Mô hình & Giải mã"]
+        ENC["Stateful Streaming Encoder<br/>(Gipformer 68M / Zipformer / ONNX)"]:::core
+        DEC["CTC / RNN-T Decoder<br/>+ Kaldi Rules 1/2/3"]:::core
+    end
+
+    subgraph OUT["4 · Hiển thị & Kiểm duyệt"]
+        UI["Caption Partial / Final<br/>(macOS · Linux · Android Compose)"]:::ui
+        GATE["Release Gate (fail-closed)<br/>RTF · p95 · Cosine/KL · WER NFC"]:::gate
+    end
+
+    MIC --> RB --> MEL --> ENC --> DEC --> UI
+    RB -.-> VAD -.-> ENC
+    DEC --> GATE
 ```
 
 ## Lộ trình 4 bài chuyên sâu

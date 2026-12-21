@@ -32,14 +32,102 @@ Nhiều bài demo trên mạng ghép Whisper với một vòng lặp cắt audio
 ## 2. Phân rã độ trễ & Luồng dữ liệu Streaming hoàn chỉnh
 
 ```{mermaid}
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart LR
-    M["Mic 16 kHz PCM16<br/>(chunk 100 ms = 1,600 mẫu)"] --> RB["Ring Buffer<br/>(SPSC lock-free)"]
-    RB --> MEL["Causal Log-Mel Fbank<br/>(win 25 ms, hop 10 ms, 80 bin)"]
-    MEL --> ENC["Chunk-wise Encoder<br/>(kèm cache trạng thái)"]
-    ENC --> DEC["CTC / RNN-T Decoder<br/>(greedy hoặc beam)"]
-    DEC --> EP{"Endpointing<br/>Rules 1 / 2 / 3"}
-    EP -->|"Chưa hết câu"| P["Cập nhật phụ đề tạm<br/>(partial)"]
-    EP -->|"Ngắt câu"| F["Chốt câu (final)<br/>& reset stream"]
+    classDef audio fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#92400E
+    classDef core fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef gate fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#9F1239
+    classDef ui fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+
+    subgraph CAP["Capture Thread (RT-safe)"]
+        M["Mic 16 kHz PCM16<br/>(chunk 100 ms = 1,600 mẫu)"]:::audio
+        RB["Ring Buffer<br/>(SPSC lock-free · 0 mutex)"]:::audio
+    end
+
+    subgraph FE["Frontend Causal DSP"]
+        MEL["Causal Log-Mel Fbank<br/>(win 25 ms · hop 10 ms · 80 bin)"]:::state
+    end
+
+    subgraph INF["Stateful Inference Loop"]
+        ENC["Chunk-wise Encoder<br/>(conv_cache + kv_cache)"]:::core
+        DEC["CTC / RNN-T Decoder<br/>(greedy hoặc beam)"]:::core
+    end
+
+    subgraph ENDPT["Endpointing & UI"]
+        EP{"Kaldi Rules<br/>1 / 2 / 3"}:::gate
+        P["Phụ đề tạm<br/>(partial)"]:::ui
+        F["Chốt câu (final)<br/>& reset stream"]:::ui
+    end
+
+    M --> RB --> MEL --> ENC --> DEC --> EP
+    EP -->|"Chưa hết câu"| P
+    EP -->|"Ngắt câu"| F
+    F -.->|"Reset state"| ENC
+```
+
+### So sánh trực quan thời điểm hiện phụ đề trên câu tiếng Việt `5.08 s`
+
+Biểu đồ Gantt dưới đây dùng **mốc thời gian thực đo được** trên `gipformer_audio1.wav` (`5.08 s`, macOS Apple Silicon) để thấy rõ sự khác nhau về trải nghiệm giữa 3 kiến trúc:
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code tạo biểu đồ timeline"
+import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
+from edge_asr.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+
+fig, ax = plt.subplots(figsize=(9.6, 3.9))
+rows = [
+    ("Pseudo-Streaming\n(Whisper 30s window)", 0),
+    ("VAD-Segmented\n(Vi-30M + Silero VAD)", 1),
+    ("True Streaming\n(Gipformer 1.5 · 640 ms)", 2),
+]
+
+# Row 2: True Streaming — Gipformer 1.5 real measured partial times on audio1.wav (5.08s)
+for start in [i * 0.64 for i in range(8)]:
+    width = min(0.64, 5.08 - start)
+    ax.barh(2, width - 0.025, left=start, height=0.46, color=PALETTE["emerald"], alpha=0.22, edgecolor=PALETTE["emerald"], linewidth=1.0)
+partials = [0.80, 1.44, 2.08, 2.72, 3.36, 4.00, 4.64]
+ax.scatter(partials, [2.0] * len(partials), s=52, color=PALETTE["emerald"], edgecolor="#FFFFFF", linewidth=0.9, zorder=5)
+ax.scatter([5.08], [2.0], s=110, marker="D", color=PALETTE["navy"], edgecolor="#FFFFFF", linewidth=1.0, zorder=6)
+ax.annotate("First token\n812 ms", xy=(0.80, 2.24), xytext=(0.80, 2.53), ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["emerald"], arrowprops={"arrowstyle": "->", "color": PALETTE["emerald"], "lw": 0.9})
+ax.annotate("FINAL\n5.08 s", xy=(5.08, 2.24), xytext=(5.08, 2.53), ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["navy"], arrowprops={"arrowstyle": "->", "color": PALETTE["navy"], "lw": 0.9})
+
+# Row 1: VAD-Segmented — Vi-30M + Silero VAD (waits for utterance end)
+ax.barh(1, 5.08, left=0.0, height=0.46, color=PALETTE["teal"], alpha=0.14, edgecolor=PALETTE["teal"], linewidth=1.0, hatch="///")
+ax.scatter([5.11], [1.0], s=110, marker="D", color=PALETTE["sky"], edgecolor="#FFFFFF", linewidth=1.0, zorder=6)
+ax.text(2.45, 1.0, "Chỉ chạy Silero VAD (~0.25 ms/chunk) · Chưa có chữ trên màn hình", ha="center", va="center", fontsize=7.7, color=PALETTE["slate"])
+ax.annotate("First & FINAL\n5.11 s (flush 33 ms)", xy=(5.11, 1.24), xytext=(4.32, 1.46), ha="center", va="center", fontsize=7.3, fontweight="bold", color=PALETTE["sky"], bbox={"boxstyle": "round,pad=0.22", "facecolor": "#FFFFFF", "edgecolor": PALETTE["sky"], "alpha": 0.94, "lw": 0.7}, arrowprops={"arrowstyle": "->", "color": PALETTE["sky"], "lw": 0.9})
+
+# Row 0: Pseudo-Streaming Whisper (illustrative sliding 2s window re-encoding 30s pad)
+for idx, (s, w) in enumerate([(0.0, 2.0), (1.0, 2.0), (2.0, 2.0), (3.0, 2.08)]):
+    y_off = -0.14 + idx * 0.09
+    ax.barh(0 + y_off, w, left=s, height=0.11, color=PALETTE["amber"] if idx % 2 == 0 else PALETTE["rose"], alpha=0.72, edgecolor="#FFFFFF", linewidth=0.5)
+ax.text(2.55, -0.34, "Lặp lại tính toán cửa sổ chồng lấp (encoder đệm 30 s) · Dễ nhảy chữ ở biên", ha="center", va="top", fontsize=7.4, color=PALETTE["rose"])
+
+style_axes(
+    ax,
+    title="So sánh dòng thời gian xuất hiện phụ đề (câu nói dài 5.08 s)",
+    subtitle="Gipformer 1.5 & Vi-30M dùng số đo thật trên macOS Apple Silicon (audio1.wav); Whisper mang tính minh họa cơ chế cửa sổ",
+    xlabel="Thời gian tính từ lúc bắt đầu nói (giây)",
+    grid_axis="x",
+)
+ax.set_yticks([r[1] for r in rows])
+ax.set_yticklabels([r[0] for r in rows], fontsize=8.5, fontweight="bold")
+ax.set_xlim(-0.1, 5.58)
+ax.set_ylim(-0.55, 2.92)
+legend_items = [
+    Patch(facecolor=PALETTE["emerald"], alpha=0.35, edgecolor=PALETTE["emerald"], label="Chunk true streaming (640 ms)"),
+    plt.Line2D([0], [0], marker="o", color="w", markerfacecolor=PALETTE["emerald"], markersize=7, label="Phụ đề tạm (partial)"),
+    plt.Line2D([0], [0], marker="D", color="w", markerfacecolor=PALETTE["navy"], markersize=7, label="Câu chốt (final)"),
+    Patch(facecolor=PALETTE["rose"], alpha=0.7, label="Cửa sổ chồng lấp (tốn CPU)"),
+]
+ax.legend(handles=legend_items, loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=4, fontsize=7.6)
+fig.tight_layout()
+plt.show()
 ```
 
 ### Công thức phân rã độ trễ đầu-cuối
@@ -87,6 +175,10 @@ from edge_asr.audio import (
     StreamingLogMelExtractor,
     generate_synthetic_speech_wav,
 )
+from edge_asr.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+from edge_asr.vad_endpoint import EndpointConfig, EnergyVad, StreamingEndpointDetector
+
+apply_publication_style()
 
 wav = generate_synthetic_speech_wav(duration_sec=3.2, sample_rate=16000, seed=42)
 ext = StreamingLogMelExtractor(sample_rate=16000, n_mels=80)
@@ -115,19 +207,82 @@ print(f"Stream shape  : {stream_feats.shape} | dropped={ring.dropped_samples}")
 print(f"Max abs diff  : {max_diff:.2e}")
 assert max_diff < 1e-5 and ring.dropped_samples == 0
 
-fig, axes = plt.subplots(2, 1, figsize=(8.2, 5.0), gridspec_kw={"height_ratios": [1, 1.5]})
-t_axis = np.arange(wav.size) / 16000.0
-axes[0].plot(t_axis, wav, lw=0.7, color="#2b8cbe")
-axes[0].set_ylabel("Amplitude")
-axes[0].set_title("Dạng sóng giả lập giọng nói 16 kHz (3 cụm năng lượng + khoảng lặng)")
-axes[0].grid(True, alpha=0.22)
+# Thu thập vùng giọng nói VAD & năng lượng frame (20 ms) để vẽ dashboard 3 tầng
+vad_vis = EnergyVad(threshold_db=-35.0, min_speech_ms=160, min_silence_ms=320)
+ep_vis = StreamingEndpointDetector(EndpointConfig(rule1_min_trailing_silence_s=2.4, rule2_min_trailing_silence_s=0.4))
+segs_vis = vad_vis.accept_waveform(wav) + vad_vis.flush()
+frame_len = 320  # 20 ms
+t_frames, db_frames = [], []
+ep_times = []
+for idx in range(0, wav.size // frame_len):
+    fr = wav[idx * frame_len : (idx + 1) * frame_len]
+    rms = float(np.sqrt(np.mean(np.square(fr, dtype=np.float64)) + 1e-12))
+    db_frames.append(20.0 * np.log10(rms + 1e-12))
+    t_frames.append((idx + 0.5) * 0.02)
+for idx in range(0, wav.size, 1600):
+    ch = wav[idx : idx + 1600]
+    is_sil = not vad_vis.is_speech_frame(ch)
+    hit, rule = ep_vis.update(decoded_non_empty=(idx >= 6400), is_silence=is_sil, duration_s=0.1)
+    if hit:
+        ep_times.append(((idx + 1600) / 16000.0, rule))
+        ep_vis.reset()
 
-im = axes[1].imshow(stream_feats.T, aspect="auto", origin="lower", cmap="viridis")
-axes[1].set_xlabel("Frame index (hop = 10 ms)")
-axes[1].set_ylabel("Mel bin (0..79)")
-axes[1].set_title(f"Streaming 80-bin Log-Mel Spectrogram (max diff vs offline = {max_diff:.2e})")
-fig.colorbar(im, ax=axes[1], fraction=0.025, pad=0.015)
-fig.tight_layout()
+t_axis = np.arange(wav.size) / 16000.0
+t_frames_arr = np.asarray(t_frames)
+db_arr = np.asarray(db_frames)
+
+fig, axes = plt.subplots(3, 1, figsize=(9.6, 7.25), gridspec_kw={"height_ratios": [1.05, 0.95, 1.55]}, sharex=True)
+
+# Panel 1: Waveform + shaded VAD regions + chunk boundaries + endpoint lines
+axes[0].plot(t_axis, wav, lw=0.75, color=PALETTE["blue"], alpha=0.92, label="PCM 16 kHz")
+for k, seg in enumerate(segs_vis):
+    axes[0].axvspan(seg.start_sample / 16000.0, seg.end_sample / 16000.0, color=PALETTE["emerald"], alpha=0.14, label="Vùng EnergyVAD phát hiện" if k == 0 else None)
+for ct in np.arange(0.16, 3.2, 0.16):
+    axes[0].axvline(ct, color="#CBD5E1", lw=0.55, ls=":")
+for k, (et, _rule) in enumerate(ep_times):
+    axes[0].axvline(et, color=PALETTE["rose"], lw=1.4, ls="--", label="Endpoint Rule 2" if k == 0 else None)
+style_axes(
+    axes[0],
+    title="Bảng phân tích âm thanh Streaming 16 kHz (Waveform · EnergyVAD · Log-Mel)",
+    subtitle="Vạch dọc mờ: ranh giới chunk 160 ms · Vùng xanh ngọc: giọng nói · Vạch đỏ đứt: chốt câu Rule 2",
+    ylabel="Biên độ",
+    grid_axis="y",
+)
+axes[0].set_xlim(0, 3.2)
+axes[0].set_ylim(-0.46, 0.59)
+axes[0].legend(loc="upper center", ncol=3, fontsize=7.5, framealpha=0.95)
+
+# Panel 2: Frame energy (dBFS) vs -35 dB threshold
+axes[1].plot(t_frames_arr, db_arr, lw=1.35, color=PALETTE["navy"], label="Năng lượng frame 20 ms (dBFS)")
+axes[1].axhline(-35.0, color=PALETTE["rose"], lw=1.2, ls="--", label="Ngưỡng VAD (-35 dBFS)")
+axes[1].fill_between(t_frames_arr, -35.0, db_arr, where=(db_arr >= -35.0), interpolate=True, color=PALETTE["emerald"], alpha=0.28)
+style_axes(axes[1], ylabel="Mức dBFS", grid_axis="both")
+axes[1].set_xlim(0, 3.2)
+axes[1].set_ylim(-68, 4)
+axes[1].legend(loc="upper center", ncol=2, fontsize=7.5, framealpha=0.95)
+
+# Panel 3: 80-bin Causal Log-Mel Spectrogram (horizontal colorbar preserves exact x-alignment)
+im = axes[2].imshow(
+    stream_feats.T,
+    aspect="auto",
+    origin="lower",
+    cmap="magma",
+    extent=[0.0, stream_feats.shape[0] * 0.01, 0, stream_feats.shape[1]],
+)
+style_axes(axes[2], xlabel="Thời gian (giây · hop = 10 ms)", ylabel="Mel bin (0–79)", grid_axis="none")
+axes[2].set_xlim(0, 3.2)
+add_badge(
+    axes[2],
+    f"Streaming vs Offline  max |Δ| = {max_diff:.2e}  |  drops = {ring.dropped_samples}",
+    x=0.988,
+    y=0.92,
+    color=PALETTE["emerald"],
+)
+cbar = fig.colorbar(im, ax=axes[2], orientation="horizontal", pad=0.28, fraction=0.07, aspect=52)
+cbar.set_label("Log Energy (Mel Filterbank)", fontsize=8.0, color=PALETTE["slate"])
+cbar.ax.tick_params(labelsize=7.4)
+
+fig.tight_layout(h_pad=0.95)
 plt.show()
 ```
 

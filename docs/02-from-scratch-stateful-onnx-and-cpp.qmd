@@ -18,22 +18,47 @@ subtitle: "Causal Depthwise-Conv + Rolling KV-Cache, INT8 QDQ vs Dynamic UINT8, 
 Để chạy mô hình streaming bằng ONNX Runtime (hoặc ExecuTorch / LiteRT) mà không giữ biến toàn cục ngầm bên trong runtime, ta biến mọi bộ nhớ quá khứ thành **input/output tensor tường minh**:
 
 ```{mermaid}
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart TB
-    X["x: [1, T, 80]<br/>(chunk Mel mới)"] --> IN["Linear + ReLU"]
-    CCIN["conv_cache_in: [1, 64, 4]"] --> CATC["Concat(axis=2)"]
-    IN --> CATC
-    CATC --> DW["Depthwise Conv (k=5, valid)<br/>+ Pointwise 1x1 + Residual"]
-    CATC -.->|"Slice[-4:]"| CCOUT["conv_cache_out: [1, 64, 4]"]
-    DW --> QKV["Q / K / V Projections"]
-    KCIN["attn_k_cache_in: [1, 16, 64]"] --> CATK["Concat(axis=1)"]
-    VCIN["attn_v_cache_in: [1, 16, 64]"] --> CATV["Concat(axis=1)"]
-    QKV --> CATK
-    QKV --> CATV
-    CATK -.->|"Slice[-16:]"| KCOUT["attn_k_cache_out: [1, 16, 64]"]
-    CATV -.->|"Slice[-16:]"| VCOUT["attn_v_cache_out: [1, 16, 64]"]
-    CATK --> ATTN["Scaled Dot-Product Attention<br/>+ Residual"]
-    CATV --> ATTN
-    ATTN --> CTC["CTC Head -> logits: [1, T, 32]"]
+    classDef io fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
+    classDef conv fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef state fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#92400E
+    classDef attn fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    classDef head fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#9F1239
+
+    subgraph IN["Chunk Đầu vào"]
+        X["x: [1, T, 80]<br/>(chunk Mel mới)"]:::io
+        INP["Linear + ReLU"]:::conv
+    end
+
+    subgraph CONV["Khối Depthwise Conv (frame-causal)"]
+        CCIN["conv_cache_in: [1, 64, 4]"]:::state
+        CATC["Concat (axis=2)"]:::conv
+        DW["Depthwise Conv (k=5, valid)<br/>+ Pointwise 1x1 + Residual"]:::conv
+        CCOUT["conv_cache_out: [1, 64, 4]"]:::state
+    end
+
+    subgraph ATTN["Khối Rolling KV-Cache Attention (chunk-causal)"]
+        QKV["Q / K / V Projections"]:::attn
+        KCIN["attn_k_cache_in: [1, 16, 64]"]:::state
+        VCIN["attn_v_cache_in: [1, 16, 64]"]:::state
+        CATK["Concat K (axis=1)"]:::attn
+        CATV["Concat V (axis=1)"]:::attn
+        SDP["Scaled Dot-Product Attention<br/>+ Residual"]:::attn
+        KCOUT["attn_k_cache_out: [1, 16, 64]"]:::state
+        VCOUT["attn_v_cache_out: [1, 16, 64]"]:::state
+    end
+
+    CTC["CTC Head -> logits: [1, T, 32]"]:::head
+
+    X --> INP --> CATC --> DW --> QKV
+    CCIN --> CATC
+    CATC -.->|"Slice[-4:]"| CCOUT
+    QKV --> CATK & CATV --> SDP --> CTC
+    KCIN --> CATK
+    VCIN --> CATV
+    CATK -.->|"Slice[-16:]"| KCOUT
+    CATV -.->|"Slice[-16:]"| VCOUT
 ```
 
 ### Phân biệt Frame-Causal Conv vs Chunk-Causal Attention
@@ -90,12 +115,15 @@ with tempfile.TemporaryDirectory() as tmp:
 ```{python}
 import matplotlib.pyplot as plt
 from edge_asr.audio import StreamingLogMelExtractor, generate_synthetic_speech_wav
+from edge_asr.plotting import PALETTE, add_badge, apply_publication_style, style_axes
 from edge_asr.quantization import (
     collect_streaming_calibration_inputs,
     evaluate_streaming_quant_parity,
     quantize_streaming_dynamic_uint8,
     quantize_streaming_static_qdq,
 )
+
+apply_publication_style()
 
 ext = StreamingLogMelExtractor()
 calib_seqs = [ext.extract_offline(generate_synthetic_speech_wav(2.4, seed=10 + i)) for i in range(3)]
@@ -114,6 +142,29 @@ with tempfile.TemporaryDirectory() as tmp:
     r_dyn = evaluate_streaming_quant_parity(fp32, dyn, eval_seqs, chunk_frames=4, cfg=cfg)
     r_qdq = evaluate_streaming_quant_parity(fp32, qdq, eval_seqs, chunk_frames=4, cfg=cfg)
 
+    # Thu thập đường cong tích lũy sai số cache (chunk 0..59) trên chuỗi dài
+    seq_long = eval_seqs[0]
+    def _drift_curve(q_path: Path) -> list[float]:
+        e_fp = StatefulOnnxStreamingEngine(fp32, cfg=cfg)
+        e_q = StatefulOnnxStreamingEngine(q_path, cfg=cfg)
+        drifts = []
+        for s in range(0, seq_long.shape[0], 4):
+            ch = seq_long[s : s + 4]
+            if ch.shape[0] == 0:
+                continue
+            e_fp.step(ch)
+            e_q.step(ch)
+            d = max(
+                float(np.max(np.abs(e_fp.conv_cache - e_q.conv_cache))),
+                float(np.max(np.abs(e_fp.k_cache - e_q.k_cache))),
+                float(np.max(np.abs(e_fp.v_cache - e_q.v_cache))),
+            )
+            drifts.append(d)
+        return drifts
+
+    drift_dyn = _drift_curve(dyn)
+    drift_qdq = _drift_curve(qdq)
+
 print(f"{'Mode':<15} {'Size(KB)':>8} {'Ratio':>6} {'Cosine':>8} {'KL Div':>8} {'Top-1':>7} {'CacheDrift':>11}")
 print("-" * 70)
 for label, r in [("Dynamic UINT8", r_dyn), ("Static QDQ", r_qdq)]:
@@ -123,20 +174,38 @@ for label, r in [("Dynamic UINT8", r_dyn), ("Static QDQ", r_qdq)]:
         f"{r['top1_agreement']*100:>6.2f}% {r['max_cache_drift']:>11.5f}"
     )
 
-fig, ax = plt.subplots(figsize=(7.2, 3.6))
-modes = ["Dynamic UINT8", "Static INT8 QDQ"]
-x = np.arange(2)
-ax.bar(x - 0.17, [r_dyn["top1_agreement"] * 100, r_qdq["top1_agreement"] * 100], 0.34, label="Top-1 Agreement (%)", color="#1b9e77")
-ax.bar(x + 0.17, [r_dyn["ctc_seq_agreement"] * 100, r_qdq["ctc_seq_agreement"] * 100], 0.34, label="CTC Exact Match (%)", color="#2b8cbe")
-ax.axhline(95.0, color="#b2182b", linestyle="--", lw=1.2, label="Release Gate 95%")
-ax.set_xticks(x)
-ax.set_xticklabels(modes)
-ax.set_ylim(0, 108)
-ax.set_ylabel("Tỷ lệ khớp (%)")
-ax.set_title("Độ khớp chuỗi Streaming sau khi lượng tử hóa INT8")
-ax.legend(fontsize=8.2, loc="lower right")
-ax.grid(axis="y", alpha=0.25)
-fig.tight_layout()
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.2, 4.35))
+
+# Left panel: Grouped metric comparison with direct labels
+metrics = ["Top-1\nAgreement", "CTC Exact\nMatch", "Cosine Sim\n(×100)"]
+dyn_vals = [r_dyn["top1_agreement"] * 100, r_dyn["ctc_seq_agreement"] * 100, r_dyn["mean_cosine_sim"] * 100]
+qdq_vals = [r_qdq["top1_agreement"] * 100, r_qdq["ctc_seq_agreement"] * 100, r_qdq["mean_cosine_sim"] * 100]
+x = np.arange(len(metrics))
+w = 0.34
+b1 = ax1.bar(x - w / 2, dyn_vals, w, label=f"Dynamic UINT8 ({r_dyn['quant_kb']:.1f} KB)", color=PALETTE["teal"], edgecolor="#FFFFFF", linewidth=0.7)
+b2 = ax1.bar(x + w / 2, qdq_vals, w, label=f"Static INT8 QDQ ({r_qdq['quant_kb']:.1f} KB)", color=PALETTE["blue"], edgecolor="#FFFFFF", linewidth=0.7)
+ax1.axhline(95.0, color=PALETTE["rose"], linestyle="--", lw=1.2, label="Ngưỡng Release Gate (95%)")
+for bars in (b1, b2):
+    for bar in bars:
+        h = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + 1.5, f"{h:.1f}%", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color=PALETTE["navy"])
+style_axes(ax1, title="Độ khớp lượng tử hóa INT8", subtitle="Cao hơn là tốt hơn · Chuỗi streaming carried-state", ylabel="Tỷ lệ khớp (%)", grid_axis="y")
+ax1.set_xticks(x)
+ax1.set_xticklabels(metrics, fontsize=8.3)
+ax1.set_ylim(0, 114)
+ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, fontsize=7.3)
+
+# Right panel: Chunk-by-chunk cache drift curve
+cx = np.arange(len(drift_dyn))
+ax2.plot(cx, drift_dyn, lw=1.9, marker="o", ms=2.8, markevery=6, color=PALETTE["teal"], label="Dynamic UINT8")
+ax2.plot(cx, drift_qdq, lw=1.9, marker="s", ms=2.8, markevery=6, color=PALETTE["blue"], label="Static INT8 QDQ")
+ax2.fill_between(cx, drift_dyn, drift_qdq, color=PALETTE["blue"], alpha=0.08)
+style_axes(ax2, title="Độ trôi cache tích lũy theo chunk", subtitle="max |cache_FP32 − cache_INT8| qua từng bước streaming", xlabel="Chỉ số chunk (mỗi chunk = 4 frame = 40 ms)", ylabel="Max abs cache drift", grid_axis="both")
+add_badge(ax2, f"Peak QDQ drift = {max(drift_qdq):.3f}\nPeak Dyn drift = {max(drift_dyn):.3f}", x=0.98, y=0.96, color=PALETTE["navy"])
+ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2, fontsize=7.5)
+
+fig.tight_layout(w_pad=2.2)
+fig.subplots_adjust(bottom=0.25)
 plt.show()
 ```
 

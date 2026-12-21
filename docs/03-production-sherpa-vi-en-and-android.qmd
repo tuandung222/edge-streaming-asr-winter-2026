@@ -74,6 +74,72 @@ Mỗi dòng dưới đây được chạy trong **một tiến trình Python tá
 3. **Điểm yếu thực tế quan sát được trên `gipformer_audio2.wav`:** Dù `Gipformer 1.5` nhận đúng câu sạch ở `audio1.wav` và `vi.wav`, ở clip khó `audio2.wav` cả `greedy_search` lẫn `modified_beam_search` đều lặp từ **`"ĐỂ ĐỂ"`** (`modified_beam_search` bù lại bắt được thêm `"À ... LÀ"` và hạ `first_token` từ `2109 ms` xuống `1511 ms`, đổi lấy `RTF` tăng nhẹ từ `0.01657` lên `0.01892`). Trong khi đó, `Vi-30M` (có lợi thế nhìn toàn câu khi decode offline) không bị lặp `"ĐỂ ĐỂ"`. Khi triển khai thật cho phụ đề tiếng Việt, bạn nên cân nhắc lớp khử lặp từ nhẹ (post-processing deduplication) nếu dùng True Streaming!
 4. **Chi phí RAM:** `Gipformer 1.5` chiếm `~278 MiB` Peak RSS trên macOS Apple Silicon (hơn `Vi-30M` khoảng `~53–63 MiB`), hoàn toàn khả thi trên điện thoại Android tầm trung `6–8 GB RAM`, còn máy `4 GB RAM` nên ưu tiên `Vi-30M`.
 
+### Biểu đồ đối chiếu thực nghiệm (`First-Token Latency` & `RTF` cộng đủ `flush_infer_ms`)
+
+```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ benchmark thực nghiệm"
+import matplotlib.pyplot as plt
+import numpy as np
+from edge_asr.plotting import PALETTE, add_badge, apply_publication_style, style_axes
+
+apply_publication_style()
+
+wavs = ["audio1.wav\n(5.08 s)", "audio2.wav\n(4.73 s)", "vi.wav\n(4.02 s)"]
+durations = np.array([5.08, 4.728, 4.017])
+
+# Số liệu đo độc lập từng process trên macOS Apple Silicon (chunk_ms=100, threads=2)
+ft_gip_greedy = np.array([811.63, 2109.06, 811.11])
+ft_vi30m = np.array([5113.26, 4758.82, 4045.87])
+
+rtf_gip_total = np.array([0.01794, 0.01657, 0.01657])
+rtf_gip_flush = np.array([19.52, 10.11, 9.22]) / 1000.0 / durations
+rtf_gip_stream = rtf_gip_total - rtf_gip_flush
+
+rtf_vi_total = np.array([0.00886, 0.00871, 0.00946])
+rtf_vi_flush = np.array([33.26, 30.82, 28.81]) / 1000.0 / durations
+rtf_vi_stream = rtf_vi_total - rtf_vi_flush
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.3, 4.45))
+
+# Left: First-Token Latency comparison
+x = np.arange(len(wavs))
+w = 0.34
+b1 = ax1.bar(x - w / 2, ft_gip_greedy, w, color=PALETTE["emerald"], edgecolor="#FFFFFF", lw=0.7, label="Gipformer 1.5 (68M · greedy)")
+b2 = ax1.bar(x + w / 2, ft_vi30m, w, color=PALETTE["sky"], edgecolor="#FFFFFF", lw=0.7, label="Vi-30M + Silero VAD")
+ax1.scatter([1 - w / 2], [1510.91], s=72, marker="D", color=PALETTE["amber"], edgecolor="#FFFFFF", lw=0.9, zorder=6, label="Gipformer beam (audio2)")
+for bars in (b1, b2):
+    for bar in bars:
+        h = bar.get_height()
+        ax1.text(bar.get_x() + bar.get_width() / 2, h + 110, f"{h:.0f} ms", ha="center", va="bottom", fontsize=7.3, fontweight="bold", color=PALETTE["navy"])
+ax1.annotate("1511 ms\n(beam)", xy=(1 - w / 2, 1510.91), xytext=(0.76, 3250), ha="center", fontsize=7.2, color=PALETTE["amber"], fontweight="bold", bbox={"boxstyle": "round,pad=0.2", "facecolor": "#FFFFFF", "edgecolor": PALETTE["amber"], "alpha": 0.92, "lw": 0.7}, arrowprops={"arrowstyle": "->", "color": PALETTE["amber"], "lw": 0.9})
+style_axes(ax1, title="Độ trễ chữ đầu tiên (First-Token)", subtitle="Thấp hơn là mượt hơn · Đo live trên macOS Apple Silicon", ylabel="Thời gian (ms)", grid_axis="y")
+ax1.set_xticks(x)
+ax1.set_xticklabels(wavs, fontsize=8.2)
+ax1.set_ylim(0, 6250)
+add_badge(ax1, "Nhanh hơn ~5–6×\ntrên câu rõ (audio1 / vi)", x=0.98, y=0.96, color=PALETTE["emerald"])
+ax1.legend(loc="upper center", bbox_to_anchor=(0.5, -0.19), ncol=2, fontsize=7.2)
+
+# Right: Stacked Honest Compute RTF (Streaming + Flush)
+g1 = ax2.bar(x - w / 2, rtf_gip_stream, w, color=PALETTE["emerald"], edgecolor="#FFFFFF", lw=0.6, label="Gipformer · chunk stream")
+g2 = ax2.bar(x - w / 2, rtf_gip_flush, w, bottom=rtf_gip_stream, color=PALETTE["navy"], edgecolor="#FFFFFF", lw=0.6, label="Gipformer · tail flush")
+v1 = ax2.bar(x + w / 2, rtf_vi_stream, w, color=PALETTE["sky"], edgecolor="#FFFFFF", lw=0.6, label="Vi-30M · VAD stream")
+v2 = ax2.bar(x + w / 2, rtf_vi_flush, w, bottom=rtf_vi_stream, color=PALETTE["rose"], edgecolor="#FFFFFF", lw=0.6, label="Vi-30M · flush decode")
+for i in range(len(wavs)):
+    ax2.text(x[i] - w / 2, rtf_gip_total[i] + 0.0006, f"{rtf_gip_total[i]:.4f}", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color=PALETTE["navy"])
+    ax2.text(x[i] + w / 2, rtf_vi_total[i] + 0.0006, f"{rtf_vi_total[i]:.4f}", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color=PALETTE["navy"])
+style_axes(ax2, title="RTF thật = Streaming + Flush Decode", subtitle="Tách rõ lý do thiếu flush() làm Vi-30M sai thấp ~4×", ylabel="Real-Time Factor (RTF)", grid_axis="y")
+ax2.set_xticks(x)
+ax2.set_xticklabels(wavs, fontsize=8.2)
+ax2.set_ylim(0, 0.0255)
+add_badge(ax2, "Peak RSS độc lập:\nGipformer ~278 MiB\nVi-30M ~215–226 MiB", x=0.98, y=0.96, color=PALETTE["slate"])
+ax2.legend(loc="upper center", bbox_to_anchor=(0.5, -0.19), ncol=2, fontsize=7.1)
+
+fig.tight_layout(w_pad=2.2)
+fig.subplots_adjust(bottom=0.25)
+plt.show()
+```
+
 ### Minh họa đọc danh mục mô hình & kiểm tra chữ ký tải nguyên tử (`SHA-256`)
 
 ```{python}
@@ -100,13 +166,32 @@ with tempfile.TemporaryDirectory() as tmp:
 ## 4. Kiến trúc ứng dụng Android thật (`android/`) & Chuẩn `16 KB`
 
 ```{mermaid}
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px', 'lineColor': '#64748B', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1'}}}%%
 flowchart TB
-    UI["Jetpack Compose UI<br/>(MainActivity.kt · HUD RTF/Latency/Page)"] --> CTRL["StreamingAsrController.kt<br/>(Dispatchers.IO · StateFlow)"]
-    CTRL --> REC["AudioRecord 16 kHz PCM16<br/>(Producer Dispatchers.IO · URGENT_AUDIO)"]
-    REC --> JNI["NativeAudioRingBridge.kt<br/>(2 DirectByteBuffers · lock-free C++20 SPSC)"]
-    JNI --> SH["sherpa-onnx-2.0.4.aar<br/>(Consumer Dispatchers.Default · Online/Offline+Vad)"]
-    GUARD["ThermalMemoryGuard.kt<br/>(API 34+ TRIM_MEMORY_BACKGROUND)"] -.->|"Unload khi nền/quá nhiệt"| CTRL
-    DL["ModelDeliveryManager.kt<br/>(Pinned SHA-256 · Gipformer & Vi-30M+VAD)"] -.->|"Tải nguyên tử + giải nén an toàn"| CTRL
+    classDef ui fill:#F5F3FF,stroke:#7C3AED,stroke-width:1.5px,color:#4C1D95
+    classDef prod fill:#ECFDF5,stroke:#059669,stroke-width:1.5px,color:#065F46
+    classDef cons fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px,color:#1E3A8A
+    classDef guard fill:#FFF1F2,stroke:#E11D48,stroke-width:1.5px,color:#9F1239
+    classDef dl fill:#FFFBEB,stroke:#D97706,stroke-width:1.5px,color:#92400E
+
+    UI["Jetpack Compose UI<br/>(MainActivity.kt · HUD RTF / Drops / Page)"]:::ui
+
+    subgraph SPSC["2-Coroutine Lock-Free SPSC Pipeline"]
+        CTRL["StreamingAsrController.kt<br/>(StateFlow · modelLock)"]:::cons
+        REC["AudioRecord 16 kHz PCM16<br/>(Producer Dispatchers.IO · URGENT_AUDIO)"]:::prod
+        JNI["NativeAudioRingBridge.kt<br/>(2 DirectByteBuffers · C++20 SPSC)"]:::prod
+        SH["sherpa-onnx-2.0.4.aar<br/>(Consumer Dispatchers.Default · Online/Offline+Vad)"]:::cons
+    end
+
+    subgraph OPS["An toàn Vòng đời & Tải mô hình"]
+        GUARD["ThermalMemoryGuard.kt<br/>(API 34+ TRIM_MEMORY_BACKGROUND)"]:::guard
+        DL["ModelDeliveryManager.kt<br/>(Pinned SHA-256 · Gipformer & Vi-30M+VAD)"]:::dl
+    end
+
+    UI <--> CTRL
+    CTRL --> REC --> JNI --> SH --> CTRL
+    GUARD -.->|"Unload khi nền/quá nhiệt"| CTRL
+    DL -.->|"Tải nguyên tử + giải nén an toàn"| CTRL
 ```
 
 ### Bốn chi tiết kỹ thuật bắt buộc trong `android/`
