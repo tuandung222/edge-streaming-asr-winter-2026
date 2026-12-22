@@ -84,3 +84,7 @@ uv run edge-asr client-stream --url ws://127.0.0.1:8765/v1/asr/stream \
 
 1. Mở thư mục `android/` trong **Android Studio** (SDK 35, NDK `27.2.12479018`, CMake `3.22.1`), hoặc để **GitHub Actions** (`Build Android APK`) tự động build và tải artifact **`edge-streaming-asr-debug-apk`**.
 2. Toàn bộ thư viện `lib/arm64-v8a/*.so` bên trong APK đều được kiểm chứng căn chỉnh trang nhớ `16 KB` (`0x4000`) bằng `llvm-readelf -lW` ngay trong CI.
+
+## Lưu ý & Tuyên bố miễn trừ (Disclaimer)
+
+> Toàn bộ nội dung trong repository này được tổng hợp và hệ thống hóa từ các tài liệu học thuật (academic papers), mã nguồn mở và tài liệu kỹ thuật công khai của **cộng đồng Open-source Academic**, phục vụ mục đích học tập và nghiên cứu. Dự án này **không thuộc về, không đại diện cho và không liên kết với bất kỳ tổ chức hay doanh nghiệp nào**.
