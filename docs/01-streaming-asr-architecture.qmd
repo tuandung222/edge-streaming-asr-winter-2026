@@ -146,7 +146,7 @@ $$
 
 - **$L_{\text{capture}}$:** thời gian gom đủ 1 gói mẫu từ microphone (thường `100–160 ms` trên `AudioRecord` / `CoreAudio`).
 - **$L_{\text{algo}}$:** độ trễ nhìn trước (*lookahead*) bắt buộc của encoder. Nếu `chunk_frames = 4` với `hop = 10 ms`, $L_{\text{algo}} = 40\text{ ms}$. Với `Gipformer 1.5` (`chunk = 640 ms`), encoder xử lý theo từng khối `640 ms` để cân bằng độ chính xác tiếng Việt và tốc độ phản hồi.
-- **$L_{\text{compute}}$:** thời gian suy luận thực tế trên CPU/NPU. Điều kiện sống còn để không tràn buffer là $\text{RTF} = \frac{T_{\text{infer}}}{T_{\text{audio}}} \ll 1.0$ (trên thiết bị biên nên hướng tới **`RTF <= 0.25`** để còn dư sức cho UI và hạ xung nhiệt).
+- **$L_{\text{compute}}$:** thời gian suy luận thực tế trên CPU/NPU. Điều kiện bắt buộc để không tràn buffer là $\text{RTF} = \frac{T_{\text{infer}}}{T_{\text{audio}}} \ll 1.0$ (trên thiết bị biên nên hướng tới **`RTF <= 0.25`** để còn dư sức cho UI và hạ xung nhiệt).
 - **$L_{\text{endpoint}}$:** thời gian chờ im lặng sau khi người dùng nói xong trước khi chốt `final` (quyết định bởi `rule2_min_trailing_silence`, thường `0.8–1.4 s`).
 
 ### Quy tắc Endpointing chuẩn Kaldi / `sherpa-onnx`
@@ -155,7 +155,7 @@ $$
 2. **Rule 2 (`rule2_min_trailing_silence = 1.2–1.4 s`):** Đóng lượt khi **đã có chữ** và người nói im lặng đủ lâu — đây là quy tắc quyết định cảm giác mượt của voice bot và phụ đề trực tiếp.
 3. **Rule 3 (`rule3_max_utterance_length = 20.0 s`):** Cắt cưỡng bức nếu người nói liên tục không nghỉ để tránh phình bộ nhớ hoặc trôi trạng thái.
 
-## 3. Bí quyết kỹ thuật: Causal Log-Mel Fbank không vỡ biên chunk
+## 3. Kỹ thuật cốt lõi: Causal Log-Mel Fbank không vỡ biên chunk
 
 Một lỗi kinh điển khi tự viết pipeline streaming là gọi hàm FFT/Fbank độc lập trên từng chunk `160 ms`. Hai sai số lập tức xảy ra:
 
