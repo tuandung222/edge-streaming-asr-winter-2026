@@ -141,7 +141,7 @@ def test_quarto_config_and_workflows_valid() -> None:
 def test_no_leaks_and_vietnamese_prose_hygiene() -> None:
     root = get_project_root()
     targets = (
-        [root / "README.md", root / "index.qmd"]
+        [root / "README.X.md", root / "index.qmd"]
         + sorted((root / "docs").glob("*.qmd"))
         + sorted((root / "reports").glob("*.qmd"))
         + sorted((root / "src").rglob("*.py"))
