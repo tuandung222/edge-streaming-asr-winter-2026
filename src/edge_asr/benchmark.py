@@ -215,9 +215,9 @@ def _run_track_b_utterance(
 def _render_report_md(report: BenchmarkSuiteReport) -> str:
     rows = []
     for r in report.results:
-        wer_str = f"{r.corpus_wer * 100:.2f}%" if r.corpus_wer is not None else "—"
-        cer_str = f"{r.corpus_cer * 100:.2f}%" if r.corpus_cer is not None else "—"
-        ft_str = f"{r.first_token_ms_mean:.1f} ms" if r.first_token_ms_mean is not None else "—"
+        wer_str = f"{r.corpus_wer * 100:.2f}%" if r.corpus_wer is not None else "-"
+        cer_str = f"{r.corpus_cer * 100:.2f}%" if r.corpus_cer is not None else "-"
+        ft_str = f"{r.first_token_ms_mean:.1f} ms" if r.first_token_ms_mean is not None else "-"
         rows.append(
             f"| `{r.chunk_ms} ms` | `{r.num_threads}` | `{r.decoding_method}` | `{r.concurrency}` "
             f"| `{r.rtf_mean:.5f}` | `{r.chunk_p95_ms:.3f} ms` | `{r.flush_ms_mean:.2f} ms` "
@@ -226,7 +226,7 @@ def _render_report_md(report: BenchmarkSuiteReport) -> str:
         )
     table = "\n".join(rows)
     return (
-        f"# Streaming ASR Benchmark Report — `{report.model_key}` ({report.backend})\n\n"
+        f"# Streaming ASR Benchmark Report - `{report.model_key}` ({report.backend})\n\n"
         "| Chunk | Threads | Decoding | Conc | RTF mean | Chunk p95 | Flush mean "
         "| First-Token | Throughput | Flicker | WER | CER | Peak RSS |\n"
         "| ---: | ---: | --- | ---: | ---: | ---: | ---: "

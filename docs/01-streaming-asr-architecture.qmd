@@ -1,5 +1,5 @@
 ---
-title: "01 — Kiến trúc Streaming ASR trên Thiết bị Biên"
+title: "01 - Kiến trúc Streaming ASR trên Thiết bị Biên"
 subtitle: "True Chunk-wise Streaming vs VAD-Segmented vs Whisper giả streaming, phân rã độ trễ & Causal Log-Mel Fbank"
 ---
 
@@ -17,7 +17,7 @@ subtitle: "True Chunk-wise Streaming vs VAD-Segmented vs Whisper giả streaming
 
 Nhiều bài demo trên mạng ghép Whisper với một vòng lặp cắt audio mỗi 2 giây rồi gọi lại encoder. Cách làm *giả streaming* (pseudo-streaming) này gây ba vấn đề nghiêm trọng trên điện thoại và laptop không GPU:
 
-1. **Lãng phí tính toán bậc hai / lặp lại vô ích:** Encoder của Whisper mặc định đệm đầu vào lên **30 giây** (`3,000` frame log-Mel) bất kể bạn chỉ nói 2 giây — tốn CPU/pin gấp **3–5×** so với encoder xử lý theo từng chunk có lưu trạng thái.
+1. **Lãng phí tính toán bậc hai / lặp lại vô ích:** Encoder của Whisper mặc định đệm đầu vào lên **30 giây** (`3,000` frame log-Mel) bất kể bạn chỉ nói 2 giây - tốn CPU/pin gấp **3–5×** so với encoder xử lý theo từng chunk có lưu trạng thái.
 2. **Ảo giác (hallucination) và nhảy chữ ở biên:** Khi một âm tiết tiếng Việt bị cắt ngang biên cửa sổ, bộ giải mã tự hồi quy của Whisper dễ đổi lại cả cụm từ đã hiện lên màn hình hoặc bịa thêm câu khi gặp khoảng lặng.
 3. **Độ trễ lớn và khó giữ ổn định nhiệt:** Chạy liên tục encoder lớn làm SoC di động hạ xung chỉ sau 30–45 giây, khiến RTF (*Real-Time Factor*) vượt ngưỡng `1.0` (xử lý chậm hơn tốc độ nói thực).
 
@@ -92,7 +92,7 @@ rows = [
     ("True Streaming\n(Gipformer 1.5 · 640 ms)", 2),
 ]
 
-# Row 2: True Streaming — Gipformer 1.5 real measured partial times on audio1.wav (5.08s)
+# Row 2: True Streaming - Gipformer 1.5 real measured partial times on audio1.wav (5.08s)
 for start in [i * 0.64 for i in range(8)]:
     width = min(0.64, 5.08 - start)
     ax.barh(2, width - 0.025, left=start, height=0.46, color=PALETTE["emerald"], alpha=0.22, edgecolor=PALETTE["emerald"], linewidth=1.0)
@@ -102,7 +102,7 @@ ax.scatter([5.08], [2.0], s=110, marker="D", color=PALETTE["navy"], edgecolor="#
 ax.annotate("First token\n812 ms", xy=(0.80, 2.24), xytext=(0.80, 2.53), ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["emerald"], arrowprops={"arrowstyle": "->", "color": PALETTE["emerald"], "lw": 0.9})
 ax.annotate("FINAL\n5.08 s", xy=(5.08, 2.24), xytext=(5.08, 2.53), ha="center", fontsize=7.6, fontweight="bold", color=PALETTE["navy"], arrowprops={"arrowstyle": "->", "color": PALETTE["navy"], "lw": 0.9})
 
-# Row 1: VAD-Segmented — Vi-30M + Silero VAD (waits for utterance end)
+# Row 1: VAD-Segmented - Vi-30M + Silero VAD (waits for utterance end)
 ax.barh(1, 5.08, left=0.0, height=0.46, color=PALETTE["teal"], alpha=0.14, edgecolor=PALETTE["teal"], linewidth=1.0, hatch="///")
 ax.scatter([5.11], [1.0], s=110, marker="D", color=PALETTE["sky"], edgecolor="#FFFFFF", linewidth=1.0, zorder=6)
 ax.text(2.45, 1.0, "Chỉ chạy Silero VAD (~0.25 ms/chunk) · Chưa có chữ trên màn hình", ha="center", va="center", fontsize=7.7, color=PALETTE["slate"])
@@ -152,7 +152,7 @@ $$
 ### Quy tắc Endpointing chuẩn Kaldi / `sherpa-onnx`
 
 1. **Rule 1 (`rule1_min_trailing_silence = 2.4 s`):** Đóng lượt ngay cả khi **chưa giải mã được chữ nào** (xóa tiếng ồn nền kéo dài, giữ cache gọn).
-2. **Rule 2 (`rule2_min_trailing_silence = 1.2–1.4 s`):** Đóng lượt khi **đã có chữ** và người nói im lặng đủ lâu — đây là quy tắc quyết định cảm giác mượt của voice bot và phụ đề trực tiếp.
+2. **Rule 2 (`rule2_min_trailing_silence = 1.2–1.4 s`):** Đóng lượt khi **đã có chữ** và người nói im lặng đủ lâu - đây là quy tắc quyết định cảm giác mượt của voice bot và phụ đề trực tiếp.
 3. **Rule 3 (`rule3_max_utterance_length = 20.0 s`):** Cắt cưỡng bức nếu người nói liên tục không nghỉ để tránh phình bộ nhớ hoặc trôi trạng thái.
 
 ## 3. Kỹ thuật cốt lõi: Causal Log-Mel Fbank không vỡ biên chunk
@@ -320,8 +320,8 @@ print(f"Endpoint triggers: {events}")
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Bài 01)
-1. **Không dùng Whisper 30s trượt cửa sổ cho edge streaming thực thụ** — ưu tiên Zipformer/Gipformer có trạng thái tường minh.
+## Quy tắc nhớ nhanh (Cheat Sheet: Bài 01)
+1. **Không dùng Whisper 30s trượt cửa sổ cho edge streaming thực thụ** - ưu tiên Zipformer/Gipformer có trạng thái tường minh.
 2. **Dùng chunk `100 ms` cho thu âm mic** dù encoder gom mỗi `640 ms` để phản hồi UI và endpointing nhạy hơn.
 3. **Luôn giữ `_prev_sample` (preemphasis) và `_tail` (overlap-save)** giữa hai chunk khi tự trích xuất Fbank.
 4. **Đặt `RTF <= 0.25`** làm ngân sách trên laptop/CI để chừa biên an toàn cho hạ xung nhiệt trên Android.
@@ -331,7 +331,7 @@ print(f"Endpoint triggers: {events}")
 
 1. **Tính tay độ trễ:** Một encoder có `hop = 10 ms`, `chunk = 640 ms`, thời gian gom mic `100 ms`, và `RTF = 0.15`. Hỏi độ trễ xuất hiện token đầu tiên ước tính là bao nhiêu ms?
 2. **Thử sửa code:** Trong đoạn 4.1, đổi `capacity_samples=2000` (nhỏ hơn `2560` của producer). Quan sát giá trị `ring.dropped_samples` và `max_diff` thay đổi thế nào.
-3. **Thiết kế sản phẩm:** Ứng dụng ghi chú cuộc họp tiếng Việt chạy trên máy `4 GB RAM` cần hiện phụ đề ngay lúc nói — nên chọn *True Streaming* (`Gipformer 1.5`) hay *VAD-Segmented* (`Vi-30M + Silero VAD`)?
+3. **Thiết kế sản phẩm:** Ứng dụng ghi chú cuộc họp tiếng Việt chạy trên máy `4 GB RAM` cần hiện phụ đề ngay lúc nói - nên chọn *True Streaming* (`Gipformer 1.5`) hay *VAD-Segmented* (`Vi-30M + Silero VAD`)?
 
 <details>
 <summary>Gợi ý & Đáp án kiểm chứng</summary>
@@ -341,11 +341,11 @@ print(f"Endpoint triggers: {events}")
 3. Nếu ưu tiên **thấy chữ chạy trực tiếp ngay khi đang nói**, chọn **`Gipformer 1.5 Streaming` (`~69 MiB` INT8)**. Nếu ưu tiên **RAM siêu nhẹ (`~32 MiB`)** và chấp nhận chỉ hiện từng câu sau mỗi khoảng nghỉ, chọn **`Vi-30M INT8 + Silero VAD v5`**.
 </details>
 
-**Bước tiếp theo:** Mở **[02 — Stateful ONNX, INT8 & Lõi C++20](02-from-scratch-stateful-onnx-and-cpp.qmd)** để tự tay xây encoder streaming có cache tường minh, lượng tử hóa INT8 và viết ring buffer lock-free bằng C++20.
+**Bước tiếp theo:** Mở **[02 - Stateful ONNX, INT8 & Lõi C++20](02-from-scratch-stateful-onnx-and-cpp.qmd)** để tự tay xây encoder streaming có cache tường minh, lượng tử hóa INT8 và viết ring buffer lock-free bằng C++20.
 
 ## 6. Tài liệu tham khảo
 
 - Yao, Z., Guo, L., Yang, X., Kang, W., Kuang, F., Yang, Y., Jin, Z., Lin, L., & Povey, D. (2024). *Zipformer: A faster and better encoder for automatic speech recognition*. ICLR 2024.
 - Graves, A., Fernández, S., Gomez, F., & Schmidhuber, J. (2006). *Connectionist Temporal Classification: Labelling Unsegmented Sequence Data with Recurrent Neural Networks*. ICML 2006.
-- `k2-fsa/sherpa-onnx` Documentation — *Streaming Endpointing Rules & Pre-trained Models (`v2.0.4`)*.
-- Silero Team — *Silero VAD v5* (`silero_vad_v5.onnx`).
+- `k2-fsa/sherpa-onnx` Documentation - *Streaming Endpointing Rules & Pre-trained Models (`v2.0.4`)*.
+- Silero Team - *Silero VAD v5* (`silero_vad_v5.onnx`).

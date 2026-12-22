@@ -1,5 +1,5 @@
 ---
-title: "04 — Benchmark, WER/CER Tiếng Việt & Release Gate Fail-Closed"
+title: "04 - Benchmark, WER/CER Tiếng Việt & Release Gate Fail-Closed"
 subtitle: "Đo RTF, Chunk p50/p95/p99, Peak RSS (macOS vs Linux), chuẩn hóa Unicode NFC & chặn phát hành tự động"
 ---
 
@@ -18,13 +18,13 @@ Một hệ thống Streaming ASR trên thiết bị biên có thể có `RTF tru
 
 1. **Đuôi độ trễ (`chunk p95 / p99`):** Chỉ cần 1 chunk `100 ms` gặp thu gom rác JVM hoặc chuyển nhân `big → Little` mất `180 ms` là audio callback có nguy cơ tràn ring buffer.
 2. **Đo `Peak RSS` sai hệ điều hành:** Hàm POSIX `resource.getrusage(RUSAGE_SELF).ru_maxrss` trả về **bytes trên macOS** nhưng trả về **KiB trên Linux**. Nếu chia cứng cho `1024` mà không kiểm tra `sys.platform`, số đo trên macOS sẽ bị phóng đại gấp **1,024 lần**! (Hàm `get_peak_rss_mib()` trong `src/edge_asr/metrics.py` đã xử lý chuẩn cả hai.)
-3. **Bẫy Unicode tiếng Việt (`NFC` vs `NFD`):** Trên macOS, tên file hoặc chuỗi đầu vào đôi khi lưu ở dạng **tổ hợp (`NFD`)** — chữ `ệ` là 3 mã điểm Unicode riêng thay vì 1 mã điểm dựng sẵn (`NFC`). Nếu so khớp WER/CER trực tiếp mà không chuẩn hóa `unicodedata.normalize("NFC", text)`, `CER` sẽ vọt sai dù mắt thường đọc y hệt!
+3. **Bẫy Unicode tiếng Việt (`NFC` vs `NFD`):** Trên macOS, tên file hoặc chuỗi đầu vào đôi khi lưu ở dạng **tổ hợp (`NFD`)** - chữ `ệ` là 3 mã điểm Unicode riêng thay vì 1 mã điểm dựng sẵn (`NFC`). Nếu so khớp WER/CER trực tiếp mà không chuẩn hóa `unicodedata.normalize("NFC", text)`, `CER` sẽ vọt sai dù mắt thường đọc y hệt!
 4. **Bỏ sót chi phí flush cuối câu:** Như đã phát hiện thực tế trên `vi-zipformer-30m-int8` ở Bài 03, nếu chỉ cộng thời gian trong vòng lặp chunk mà quên cộng `vad.flush()` (`28.8–33.3 ms`), `RTF` sẽ bị đánh giá thấp gần **4 lần** (`0.00227` thay vì `0.00886`).
 
 ::: {.callout-warning}
 ## Ba bẫy đo lường âm thầm làm sai lệch kết luận kỹ thuật
 1. **Lệch chuẩn Unicode (`NFD` vs `NFC`):** Chuỗi tiếng Việt tách dấu trên macOS làm `WER`/`CER` tăng giả nếu quên `unicodedata.normalize("NFC", text)`.
-2. **Sai đơn vị `ru_maxrss` giữa macOS và Linux:** macOS trả về **bytes**, Linux trả về **KiB** — chia nhầm hệ số làm `Peak RSS` lệch `1,024 lần`.
+2. **Sai đơn vị `ru_maxrss` giữa macOS và Linux:** macOS trả về **bytes**, Linux trả về **KiB** - chia nhầm hệ số làm `Peak RSS` lệch `1,024 lần`.
 3. **Bỏ sót `flush_infer_ms` ở cuối luồng:** Ở chế độ `VAD-Segmented`, toàn bộ tải decode dồn vào `vad.flush()`, nên `RTF` thiếu flush sẽ thấp hơn thực tế tới `~4 lần`.
 :::
 
@@ -101,7 +101,7 @@ print(f"WER (sai 1 dấu thanh hóa->hòa)   : {compute_wer(ref, hyp_tone_err)}"
 print(f"CER (sai 1 dấu thanh hóa->hòa)   : {compute_cer(ref, hyp_tone_err)}")
 ```
 
-**Kết quả rút ra:** Dù `hyp_nfd` dài hơn về số byte/ký tự do tách dấu tổ hợp, hàm `compute_wer` và `compute_cer` sau khi chuẩn hóa `NFC` cho kết quả chuẩn **`0.0`**. Trong khi đó, chỉ sai 1 dấu thanh (`hóa` → `hòa`) làm **`WER = 12.5%`** — minh họa rõ vì sao bộ đánh giá tiếng Việt bắt buộc giữ nguyên dấu thanh khi tính WER/CER.
+**Kết quả rút ra:** Dù `hyp_nfd` dài hơn về số byte/ký tự do tách dấu tổ hợp, hàm `compute_wer` và `compute_cer` sau khi chuẩn hóa `NFC` cho kết quả chuẩn **`0.0`**. Trong khi đó, chỉ sai 1 dấu thanh (`hóa` → `hòa`) làm **`WER = 12.5%`** - minh họa rõ vì sao bộ đánh giá tiếng Việt bắt buộc giữ nguyên dấu thanh khi tính WER/CER.
 
 ### 3.2 Chạy `evaluate_streaming_gate` trên 6 tình huống lỗi & Biểu đồ ngưỡng
 
@@ -208,7 +208,7 @@ plt.show()
 Số đo `RTF` và `chunk p95` trên runner GitHub Actions (macOS/Linux) dùng để **bắt suy giảm hiệu năng tương đối giữa hai commit** và kiểm chứng kiến trúc. Để chốt khả năng chạy bền vững, nhiệt độ vỏ máy và mức tiêu thụ pin trước khi phát hành, luôn chạy kiểm thử `app-debug.apk` (tải từ artifact CI) trên **điện thoại Android thật** hoặc **Android Device Streaming**.
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Bài 04)
+## Quy tắc nhớ nhanh (Cheat Sheet: Bài 04)
 1. **Giữ `RTF <= 0.25` (gồm cả `flush_infer_ms`) và theo dõi `chunk p95/p99`**, không chỉ nhìn giá trị trung bình.
 2. **Xử lý `ru_maxrss` theo từng hệ điều hành** (`macOS = bytes`, `Linux = KiB`).
 3. **Luôn chuẩn hóa Unicode `NFC` nhưng giữ nguyên dấu thanh tiếng Việt** khi tính WER/CER.
@@ -231,9 +231,9 @@ Số đo `RTF` và `chunk p95` trên runner GitHub Actions (macOS/Linux) dùng �
 
 ## 5. Tài liệu tham khảo
 
-**Bước tiếp theo:** Mở **[05 — Benchmark Harness & Đóng gói Service / SDK](05-benchmarking-suite-and-asr-service.qmd)** để xây dựng bộ benchmark quét tham số (`Partial Flicker`, `Concurrency`) và đóng gói Streaming ASR thành Local WebSocket Daemon, C ABI Library và Android `ForegroundService`.
+**Bước tiếp theo:** Mở **[05 - Benchmark Harness & Đóng gói Service / SDK](05-benchmarking-suite-and-asr-service.qmd)** để xây dựng bộ benchmark quét tham số (`Partial Flicker`, `Concurrency`) và đóng gói Streaming ASR thành Local WebSocket Daemon, C ABI Library và Android `ForegroundService`.
 
-- `k2-fsa/sherpa-onnx` — *Benchmarking RTF & Streaming Metrics*.
-- `ggroup-ai-lab/gipformer` — *Vietnamese ASR Normalization & Multi-Domain WER Protocol*.
-- POSIX `getrusage(2)` — *Platform units of `ru_maxrss` on Darwin vs Linux*.
-- Unicode Standard Annex #15 — *Unicode Normalization Forms (`NFC` vs `NFD`)*.
+- `k2-fsa/sherpa-onnx` - *Benchmarking RTF & Streaming Metrics*.
+- `ggroup-ai-lab/gipformer` - *Vietnamese ASR Normalization & Multi-Domain WER Protocol*.
+- POSIX `getrusage(2)` - *Platform units of `ru_maxrss` on Darwin vs Linux*.
+- Unicode Standard Annex #15 - *Unicode Normalization Forms (`NFC` vs `NFD`)*.

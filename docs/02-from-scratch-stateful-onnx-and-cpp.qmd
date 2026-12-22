@@ -1,5 +1,5 @@
 ---
-title: "02 — Từ Lõi: Stateful ONNX, INT8 Drift, Decoders & C++20 Core"
+title: "02 - Từ Lõi: Stateful ONNX, INT8 Drift, Decoders & C++20 Core"
 subtitle: "Causal Depthwise-Conv + Rolling KV-Cache, INT8 QDQ vs Dynamic UINT8, CTC/RNN-T & Lock-free SPSC Ring Buffer"
 ---
 
@@ -71,7 +71,7 @@ flowchart TB
 Trong đồ thị trên (xem `src/edge_asr/streaming_model.py` và script PyTorch tương ứng `scripts/export_pytorch_streaming.py`), **lưu ý minh bạch:** `CausalStreamingConvAttnCTC` dùng trọng số khởi tạo cố định (`seed=42`, chưa huấn luyện trên tập audio thật) để bạn kiểm chứng đồ thị stateful ONNX, độ trôi cache INT8 và decoder chỉ trong `< 1 giây` trên CPU mà không cần GPU. Để chạy nhận dạng tiếng Việt thật đã huấn luyện, hãy dùng Hướng A (`Gipformer 1.5` & `Vi-30M`) ở Bài 03.
 
 - **Depthwise Conv (`kernel_size = 5`):** Chỉ nhìn lùi 4 frame quá khứ chứa trong `conv_cache_in` (`[1, 64, 4]`) nên hoàn toàn **frame-causal** (đầu ra tại $t$ không phụ thuộc frame $t+1$).
-- **Rolling KV-Cache Attention (`cache_len = 16`):** Mọi query `Q` trong chunk hiện tại cùng attend lên `K_all = concat(k_cache, K_new)` — tức **chunk-causal** (các frame trong cùng một chunk thấy nhau). Đây chính là nguyên lý tiêu chuẩn của **Zipformer / Emformer / FastConformer**: độ trễ nhìn trước đúng bằng `chunk_frames × hop_ms`.
+- **Rolling KV-Cache Attention (`cache_len = 16`):** Mọi query `Q` trong chunk hiện tại cùng attend lên `K_all = concat(k_cache, K_new)` - tức **chunk-causal** (các frame trong cùng một chunk thấy nhau). Đây chính là nguyên lý tiêu chuẩn của **Zipformer / Emformer / FastConformer**: độ trễ nhìn trước đúng bằng `chunk_frames × hop_ms`.
 - **Mẹo ONNX opset-17 cho chiều động `T`:** Để lấy đúng $N$ phần tử cuối làm cache mới mà không cần dựng node `Shape`/`Sub` rườm rà, dùng `Slice` với `starts = [-N]`, `ends = [INT64_MAX]`, `axes = [axis]`, `steps = [1]`. Cách này chạy ổn định với mọi kích thước chunk $T \in \{1, 4, 8, \dots\}$.
 
 ::: {.callout-warning}
@@ -222,7 +222,7 @@ plt.show()
 
 Với chuỗi khung argmax `[1, 1] | [0, 1] | [2, 2]` chia thành 3 chunk:
 - **`prev_token`** bắt buộc phải giữ qua biên chunk (`chunk 1` kết thúc bằng `1`, `chunk 2` mở đầu bằng `0` (`<blk>`) nên ký tự `1` tiếp theo **được phát ra**, thành `[1, 1, 2]`).
-- Với **Transducer (RNN-T)** như `Gipformer 1.5`, mỗi encoder frame có thể phát nhiều token liên tiếp — do đó luôn đặt trần **`max_symbols_per_frame`** để chặn vòng lặp vô hạn nếu mô hình dự đoán sai không chịu phát `<blk>`.
+- Với **Transducer (RNN-T)** như `Gipformer 1.5`, mỗi encoder frame có thể phát nhiều token liên tiếp - do đó luôn đặt trần **`max_symbols_per_frame`** để chặn vòng lặp vô hạn nếu mô hình dự đoán sai không chịu phát `<blk>`.
 
 ### 3.2 Lõi C++20 dùng chung (`native/include/edge_asr/`)
 
@@ -241,7 +241,7 @@ cmake --build build-native -j
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Bài 02)
+## Quy tắc nhớ nhanh (Cheat Sheet: Bài 02)
 1. **Giữ `conv_cache = kernel_size - 1`** và **dùng negative tail `Slice[-N:]`** cho động chiều `T`.
 2. **Hiệu chuẩn QDQ bằng tensor cache thực tế** chạy qua nhiều chunk FP32.
 3. **Luôn chặn `max_symbols_per_frame`** trong vòng lặp RNN-T greedy trên thiết bị biên.
@@ -259,14 +259,14 @@ cmake --build build-native -j
 
 1. Mỗi lớp: `conv = 256 × 6 × 2 = 3,072 B`; `K + V = 2 × 32 × 256 × 2 = 32,768 B`. Tổng 1 lớp = `35,840 B` → 6 lớp = `215,040 B` (`210.0 KiB`).
 2. Nếu chunk đầu vào quá ngắn (`T < 4`), `h0_nct` không đủ 4 frame quá khứ. Cắt từ `h_cat = concat(conv_cache_in, h0_nct)` đảm bảo luôn giữ đủ 4 frame mới nhất ngay cả khi `T = 1`.
-3. `memory_order_release` đảm bảo toàn bộ dữ liệu PCM mới trong `buffer_` đã hiển thị với thread consumer **trước khi** chỉ số `write_idx_` tăng lên — loại bỏ race condition mà không cần `std::mutex`.
+3. `memory_order_release` đảm bảo toàn bộ dữ liệu PCM mới trong `buffer_` đã hiển thị với thread consumer **trước khi** chỉ số `write_idx_` tăng lên - loại bỏ race condition mà không cần `std::mutex`.
 </details>
 
-**Bước tiếp theo:** Mở **[03 — Gipformer 1.5, Sherpa-ONNX & Android App](03-production-sherpa-vi-en-and-android.qmd)** để chạy thật mô hình tiếng Việt `ggroup-ai-lab/gipformer` và tìm hiểu ứng dụng Android hoàn chỉnh.
+**Bước tiếp theo:** Mở **[03 - Gipformer 1.5, Sherpa-ONNX & Android App](03-production-sherpa-vi-en-and-android.qmd)** để chạy thật mô hình tiếng Việt `ggroup-ai-lab/gipformer` và tìm hiểu ứng dụng Android hoàn chỉnh.
 
 ## 5. Tài liệu tham khảo
 
 - Shi, Y., Wang, Y., Wu, C., et al. (2021). *Emformer: Efficient Memory Transformer Based Acoustic Model for Low Latency Streaming Speech Recognition*. ICASSP 2021.
 - Yao, Z., et al. (2024). *Zipformer: A faster and better encoder for automatic speech recognition*. ICLR 2024.
 - Graves, A. (2012). *Sequence Transduction with Recurrent Neural Networks*. arXiv:1211.3711.
-- ONNX Runtime Documentation — *Dynamic & Static QDQ Quantization (`onnxruntime.quantization`)*.
+- ONNX Runtime Documentation - *Dynamic & Static QDQ Quantization (`onnxruntime.quantization`)*.

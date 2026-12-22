@@ -1,5 +1,5 @@
 ---
-title: "05 — Benchmark Harness & Đóng gói Streaming ASR thành Service / SDK"
+title: "05 - Benchmark Harness & Đóng gói Streaming ASR thành Service / SDK"
 subtitle: "Manifest JSONL, Partial Flicker, Sweep/Concurrency, Local WebSocket Daemon, C ABI FFI & Android ForegroundService"
 ---
 
@@ -9,12 +9,12 @@ subtitle: "Manifest JSONL, Partial Flicker, Sweep/Concurrency, Local WebSocket D
 ## Mục tiêu bài học
 - Vận hành **Benchmark Harness hoàn chỉnh (`edge-asr benchmark`)**: nạp `manifest.jsonl`, đo **cold-start `load_ms`**, **Corpus WER/CER (`S/D/I`)**, **`Partial Flicker / Revision Rate`**, quét tham số (`chunk_ms × threads × decoding`), và **throughput khi chạy đồng thời nhiều stream**.
 - Thiết kế và triển khai **3 bề mặt đóng gói dùng chung 1 lõi ASR** để mọi loại ứng dụng đều gọi được: **Local WebSocket/HTTP Daemon**, **Embeddable C ABI (`libedge_asr_capi`)**, và **Android `ForegroundService` (`microphone`, API 34+)**.
-- Hiểu rõ cơ chế **chia sẻ trọng số (`Recognizer`) — cô lập trạng thái (`Stream`)**, giới hạn **`max_concurrent_streams` (`HTTP 429`)** và **bảo mật mặc định `127.0.0.1` + Bearer token**.
+- Hiểu rõ cơ chế **chia sẻ trọng số (`Recognizer`) - cô lập trạng thái (`Stream`)**, giới hạn **`max_concurrent_streams` (`HTTP 429`)** và **bảo mật mặc định `127.0.0.1` + Bearer token**.
 :::
 
 ## 1. Kiến trúc 3 bề mặt tích hợp dùng chung một lõi ASR
 
-Một sai lầm phổ biến là mỗi ứng dụng (Web, desktop, Python voice agent, app mobile) lại tự nạp một bản mô hình ~69 MiB riêng lẻ — vừa tốn RAM, vừa nhân đôi chi phí bảo trì. Cách làm chuẩn trong thực tế là đặt **1 lõi suy luận** ở trung tâm và mở đúng bề mặt phù hợp với từng loại client:
+Một sai lầm phổ biến là mỗi ứng dụng (Web, desktop, Python voice agent, app mobile) lại tự nạp một bản mô hình ~69 MiB riêng lẻ - vừa tốn RAM, vừa nhân đôi chi phí bảo trì. Cách làm chuẩn trong thực tế là đặt **1 lõi suy luận** ở trung tâm và mở đúng bề mặt phù hợp với từng loại client:
 
 ```{mermaid}
 %%| echo: false
@@ -63,7 +63,7 @@ flowchart LR
 
 ## 2. Benchmark Harness: Đo đủ UX, hiệu năng & thông lượng
 
-Ngoài `RTF` và `WER/CER` chuẩn NFC, một bộ benchmark Streaming ASR nghiêm túc phải đo thêm **`Partial Flicker / Revision Rate`** — tỷ lệ số lần phụ đề tạm (`partial`) **sửa hoặc rút lại từ đã hiện** trước khi chốt `final`. Hai mô hình có cùng `WER = 12%` nhưng mô hình có `flicker_rate = 0.05` dễ đọc hơn hẳn mô hình `flicker_rate = 0.45`.
+Ngoài `RTF` và `WER/CER` chuẩn NFC, một bộ benchmark Streaming ASR nghiêm túc phải đo thêm **`Partial Flicker / Revision Rate`** - tỷ lệ số lần phụ đề tạm (`partial`) **sửa hoặc rút lại từ đã hiện** trước khi chốt `final`. Hai mô hình có cùng `WER = 12%` nhưng mô hình có `flicker_rate = 0.05` dễ đọc hơn hẳn mô hình `flicker_rate = 0.45`.
 
 ### 2.1 Chạy Grid Sweep & Concurrency Benchmark (kèm biểu đồ Pareto)
 
@@ -220,11 +220,11 @@ Các file cấu hình chạy nền sẵn có trong thư mục `deploy/`:
 
 ## 4. Nhúng in-process qua C ABI (`libedge_asr_capi`) & Android `ForegroundService`
 
-- **C ABI (`native/include/edge_asr/c_api.h`):** Sau khi chạy `make native`, thư mục `build-native/` sinh ra `libedge_asr_capi.dylib` (macOS) hoặc `libedge_asr_capi.so` (Linux) theo chuẩn `extern "C"` opaque handle — Swift, Rust, Go (`cgo`), Flutter (`dart:ffi`), và Python `ctypes` gọi trực tiếp mà không gặp lỗi C++ name mangling. Suite `tests/test_native_and_docs.py` đã nạp và kiểm thử trực tiếp bằng `ctypes.CDLL`.
-- **Android `StreamingAsrService.kt`:** Đóng gói `StreamingAsrController` trong một `Service` chuẩn **Android 14+ (`foregroundServiceType="microphone"`)** có `LocalBinder` — giúp ứng dụng tiếp tục ghi âm khi tắt màn hình và không phải tải lại mô hình ~69 MiB khi chuyển màn hình UI.
+- **C ABI (`native/include/edge_asr/c_api.h`):** Sau khi chạy `make native`, thư mục `build-native/` sinh ra `libedge_asr_capi.dylib` (macOS) hoặc `libedge_asr_capi.so` (Linux) theo chuẩn `extern "C"` opaque handle - Swift, Rust, Go (`cgo`), Flutter (`dart:ffi`), và Python `ctypes` gọi trực tiếp mà không gặp lỗi C++ name mangling. Suite `tests/test_native_and_docs.py` đã nạp và kiểm thử trực tiếp bằng `ctypes.CDLL`.
+- **Android `StreamingAsrService.kt`:** Đóng gói `StreamingAsrController` trong một `Service` chuẩn **Android 14+ (`foregroundServiceType="microphone"`)** có `LocalBinder` - giúp ứng dụng tiếp tục ghi âm khi tắt màn hình và không phải tải lại mô hình ~69 MiB khi chuyển màn hình UI.
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Bài 05)
+## Quy tắc nhớ nhanh (Cheat Sheet: Bài 05)
 1. **Đo cả `Partial Flicker` và `Concurrency Throughput`**, không dừng ở mỗi `WER` một câu.
 2. **Local Daemon (`WS + HTTP`)** là cách nhanh nhất để Web, Electron, Python, Go, Node cùng dùng 1 bản model.
 3. **C ABI (`c_api.h`)** dùng khi cần zero-overhead in-process từ Swift/Rust/Flutter/Go.
@@ -242,12 +242,12 @@ Các file cấu hình chạy nền sẵn có trong thư mục `deploy/`:
 
 1. Nên chạy **1 daemon `edge-asr serve` trên `127.0.0.1:8765`** để chỉ tốn ~278 MiB RSS thay vì nhân đôi ~556 MiB, đồng thời dễ bật `--api-key` và kiểm soát `--max-streams`.
 2. Hàng đợi `asyncio.to_thread` bị dồn ứ, `chunk p95/p99` tăng vọt vượt `100 ms`, `RTF > 1.0` và phụ đề bị trễ hàng chục giây rồi OOM. Trả `HTTP 429` sớm giúp bảo vệ các phiên đang chạy ổn định.
-3. `flickering` có 2 cặp so sánh partial liên tiếp (`"tôi muốn" -> "tối muộn đặt"` là **1 revision** vì không giữ tiền tố `"tôi muốn"`, sau đó `"tối muộn đặt" -> "tôi muốn đặt lịch"` là **1 revision** — tùy chuẩn hóa NFC, `revisions / comparisons = 0.5–1.0` cao hơn hẳn `0.0` của `monotonic`).
+3. `flickering` có 2 cặp so sánh partial liên tiếp (`"tôi muốn" -> "tối muộn đặt"` là **1 revision** vì không giữ tiền tố `"tôi muốn"`, sau đó `"tối muộn đặt" -> "tôi muốn đặt lịch"` là **1 revision** - tùy chuẩn hóa NFC, `revisions / comparisons = 0.5–1.0` cao hơn hẳn `0.0` của `monotonic`).
 </details>
 
 ## 6. Tài liệu tham khảo
 
-- `aiohttp` Documentation — *WebSockets Server & Client*.
-- `k2-fsa/sherpa-onnx` — *WebSocket Server & C API Architecture*.
-- Android Developers — *Foreground Service Types (`microphone` on Android 14 / API 34+)*.
-- systemd / launchd Manuals — *User Services & MemoryMax Controls*.
+- `aiohttp` Documentation - *WebSockets Server & Client*.
+- `k2-fsa/sherpa-onnx` - *WebSocket Server & C API Architecture*.
+- Android Developers - *Foreground Service Types (`microphone` on Android 14 / API 34+)*.
+- systemd / launchd Manuals - *User Services & MemoryMax Controls*.

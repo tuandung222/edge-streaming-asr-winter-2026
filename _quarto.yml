@@ -7,7 +7,7 @@ project:
     - "reports/*.qmd"
 
 website:
-  title: "Edge Streaming ASR — macOS · Linux · Android"
+  title: "Edge Streaming ASR - macOS · Linux · Android"
   site-url: "https://tuandung222.github.io/edge-streaming-asr-winter-2026/"
   repo-url: "https://github.com/tuandung222/edge-streaming-asr-winter-2026"
   repo-actions: [source, issue]

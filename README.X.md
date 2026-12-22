@@ -1,8 +1,8 @@
-# Edge Streaming ASR (`winter-2026`) — macOS · Linux · Android
+# Edge Streaming ASR (`winter-2026`) - macOS · Linux · Android
 
 Dự án thực chiến triển khai **Streaming Automatic Speech Recognition (ASR)** ngay trên thiết bị biên (**macOS, Linux và Android 16 KB**) kết hợp trọn vẹn **3 hướng tiếp cận** trong một repository duy nhất:
 
-- **Hướng A (Production Prototype):** Chạy thật **`sherpa-onnx` (`v2.0.4`)** với 4 lựa chọn mô hình — nổi bật nhất là **`g-group-ai-lab/gipformer1.5-68M-rnnt-streaming`** (`~69 MiB` INT8, chunk `640 ms`, true streaming tiếng Việt, `CC BY-NC 4.0`), **`zipformer-vi-30M-int8`** (`~32 MiB` + `2.2 MiB` Silero VAD v5, `Apache-2.0`), *True Chunk-wise Streaming đa ngữ* (`247 MB`) và *English `20M`* (`102 MB`) — kèm bộ tải tự động kiểm chứng **`SHA-256`**.
+- **Hướng A (Production Prototype):** Chạy thật **`sherpa-onnx` (`v2.0.4`)** với 4 lựa chọn mô hình - nổi bật nhất là **`g-group-ai-lab/gipformer1.5-68M-rnnt-streaming`** (`~69 MiB` INT8, chunk `640 ms`, true streaming tiếng Việt, `CC BY-NC 4.0`), **`zipformer-vi-30M-int8`** (`~32 MiB` + `2.2 MiB` Silero VAD v5, `Apache-2.0`), *True Chunk-wise Streaming đa ngữ* (`247 MB`) và *English `20M`* (`102 MB`) - kèm bộ tải tự động kiểm chứng **`SHA-256`**.
 - **Hướng B (From-Scratch Deep Systems):** Tự xây mô hình **Causal Depthwise-Conv + Rolling KV-Cache Attention** có các tensor trạng thái tường minh, xuất **ONNX IR=9 opset=17**, lượng tử hóa **Dynamic UINT8 & Static INT8 QDQ**, cài đặt **CTC Greedy / Prefix Beam / RNN-T Greedy Decoder**, và lõi **C++20 lock-free SPSC Ring Buffer** dùng chung cho macOS, Linux & Android NDK r27+.
 - **Hướng C (Hybrid Benchmark, Release Gate & Android APK):** Đo lường **RTF, Chunk Latency (`p50/p95/p99`), First-Token & Endpoint Latency, Peak RSS, WER/CER chuẩn tiếng Việt NFC**, pipeline CI **fail-closed** (`exit 1` nếu không đạt), và **Android App (Kotlin + Jetpack Compose + NDK 16 KB)** tự động build ra file **`app-debug.apk`** trên GitHub Actions.
 

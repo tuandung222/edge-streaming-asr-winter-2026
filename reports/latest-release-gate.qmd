@@ -1,6 +1,6 @@
 ---
-title: "Báo cáo Release Gate tự động — Edge Streaming ASR"
-subtitle: "Kiểm chứng Streaming Fbank, Stateful ONNX INT8, RTF & Android 16 KB Audit — 2026-12-21"
+title: "Báo cáo Release Gate tự động - Edge Streaming ASR"
+subtitle: "Kiểm chứng Streaming Fbank, Stateful ONNX INT8, RTF & Android 16 KB Audit - 2026-12-21"
 ---
 
 ::: {.callout-note}

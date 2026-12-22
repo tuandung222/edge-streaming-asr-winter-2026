@@ -1,5 +1,5 @@
 ---
-title: "03 — Production: Gipformer 1.5, Sherpa-ONNX v2.0.4 & Android 16 KB"
+title: "03 - Production: Gipformer 1.5, Sherpa-ONNX v2.0.4 & Android 16 KB"
 subtitle: "So sánh 4 mô hình tiếng Việt/Anh, chạy thật ggroup-ai-lab/gipformer & ứng dụng Jetpack Compose build APK qua CI"
 ---
 
@@ -27,9 +27,9 @@ subtitle: "So sánh 4 mô hình tiếng Việt/Anh, chạy thật ggroup-ai-lab/
 
 Theo thông số chính thức trên repository **`ggroup-ai-lab/gipformer`** và Hugging Face (`g-group-ai-lab/gipformer1.5-68M-rnnt-streaming`):
 
-- **Thành phần tải về tối giản (chỉ 4 tệp INT8 — `~69 MiB`):** đo thực tế trên đĩa sau khi tải bằng `edge-asr download` gồm `encoder.int8.onnx` (`67M`), `decoder.int8.onnx` (`1.2M`), `joiner.int8.onnx` (`1.0M`), và `tokens.txt` (`25K`). Trong `runtime_sherpa.py`, chế độ `archive_type="hf_files"` tải thẳng đúng 4 tệp này thay vì kéo cả kho >600 MB.
-- **Thành phần đối chứng `vi-zipformer-30m-int8` (`Apache-2.0`):** gồm `encoder.int8.onnx` (`26M`), `decoder.onnx` FP32 (`4.9M`), `joiner.int8.onnx` (`1.0M`), `tokens.txt` (`23K`), cộng thêm `silero_vad_v5.onnx` (`2.2M`). Lưu ý `decoder.onnx` của bản này giữ FP32 thay vì INT8 — code Kotlin và Python đều tự động tìm đúng tên file qua hàm helper `_pick_onnx()`.
-- **Số liệu WER (%) công bố bởi tác giả (nhóm model streaming):** Trên các tập hội thoại tổng đài nhiễu (`tele-medium`: `17.14%`, `tele-hard-north`: `29.01%`, `tele-hard-middle`: `34.76%`, `tele-hard-south`: `34.65%`) và miền chuyên ngành (`vi-asr-finance`: `28.12%`, `vi-asr-pubadmin`: `18.88%`, `VietMed`: `19.98%`), `gipformer1.5-68M-rnnt-streaming` vượt trội rõ rệt so với nhiều model streaming 30M–359M khác. *(Đây là số liệu benchmark do tác giả công bố trên giấy — xem Mục 3 cho kết quả chạy kiểm chứng thực tế của chính repo này trên macOS!)*
+- **Thành phần tải về tối giản (chỉ 4 tệp INT8 - `~69 MiB`):** đo thực tế trên đĩa sau khi tải bằng `edge-asr download` gồm `encoder.int8.onnx` (`67M`), `decoder.int8.onnx` (`1.2M`), `joiner.int8.onnx` (`1.0M`), và `tokens.txt` (`25K`). Trong `runtime_sherpa.py`, chế độ `archive_type="hf_files"` tải thẳng đúng 4 tệp này thay vì kéo cả kho >600 MB.
+- **Thành phần đối chứng `vi-zipformer-30m-int8` (`Apache-2.0`):** gồm `encoder.int8.onnx` (`26M`), `decoder.onnx` FP32 (`4.9M`), `joiner.int8.onnx` (`1.0M`), `tokens.txt` (`23K`), cộng thêm `silero_vad_v5.onnx` (`2.2M`). Lưu ý `decoder.onnx` của bản này giữ FP32 thay vì INT8 - code Kotlin và Python đều tự động tìm đúng tên file qua hàm helper `_pick_onnx()`.
+- **Số liệu WER (%) công bố bởi tác giả (nhóm model streaming):** Trên các tập hội thoại tổng đài nhiễu (`tele-medium`: `17.14%`, `tele-hard-north`: `29.01%`, `tele-hard-middle`: `34.76%`, `tele-hard-south`: `34.65%`) và miền chuyên ngành (`vi-asr-finance`: `28.12%`, `vi-asr-pubadmin`: `18.88%`, `VietMed`: `19.98%`), `gipformer1.5-68M-rnnt-streaming` vượt trội rõ rệt so với nhiều model streaming 30M–359M khác. *(Đây là số liệu benchmark do tác giả công bố trên giấy - xem Mục 3 cho kết quả chạy kiểm chứng thực tế của chính repo này trên macOS!)*
 
 ### Ba bẫy thực tế khi tích hợp `sherpa-onnx` & `Gipformer`
 
@@ -70,7 +70,7 @@ Mỗi dòng dưới đây được chạy trong **một tiến trình Python tá
 ### Nhận xét QA trung thực từ số liệu đo được
 
 1. **Khác biệt lớn nhất là trải nghiệm trực tiếp (`First token`):** Trên `audio1.wav` và `vi.wav`, `Gipformer 1.5` hiện chữ đầu tiên chỉ sau **`~811 ms`** (~`640 ms` chunk encoder + ~`100 ms` thu âm + suy luận) rồi liên tục cập nhật **6–7 lần partial**. Ngược lại, `Vi-30M + Silero VAD` chỉ có `chunk p95 ≈ 0.3 ms` (vì trong lúc nói nó chỉ chạy VAD!) nhưng phải đợi kết thúc cả câu (`4.05–5.11 s`) rồi mới giải mã một lần (`flush = 28.8–33.3 ms`).
-2. **Đừng quên cộng `flush_infer_ms` vào `RTF` của `VAD-Segmented`:** Trong lượt QA đầu tiên, nếu bỏ quên `vad.flush()` khỏi bộ đếm `StreamingLatencyTracker`, `Vi-30M` bị báo hớ `RTF = 0.00227` — thấp hơn gần **4 lần** so với chi phí CPU thật (`0.00871–0.00946`). Mã nguồn `src/edge_asr/metrics.py` và `runtime_sherpa.py` đã được sửa bằng `tracker.record_flush(infer_ms)` để `RTF` phản ánh trung thực toàn bộ tải tính toán mà vẫn giữ nguyên `chunk_p50/p95/p99` thuần khiết.
+2. **Đừng quên cộng `flush_infer_ms` vào `RTF` của `VAD-Segmented`:** Trong lượt QA đầu tiên, nếu bỏ quên `vad.flush()` khỏi bộ đếm `StreamingLatencyTracker`, `Vi-30M` bị báo hớ `RTF = 0.00227` - thấp hơn gần **4 lần** so với chi phí CPU thật (`0.00871–0.00946`). Mã nguồn `src/edge_asr/metrics.py` và `runtime_sherpa.py` đã được sửa bằng `tracker.record_flush(infer_ms)` để `RTF` phản ánh trung thực toàn bộ tải tính toán mà vẫn giữ nguyên `chunk_p50/p95/p99` thuần khiết.
 3. **Điểm yếu thực tế quan sát được trên `gipformer_audio2.wav`:** Dù `Gipformer 1.5` nhận đúng câu sạch ở `audio1.wav` và `vi.wav`, ở clip khó `audio2.wav` cả `greedy_search` lẫn `modified_beam_search` đều lặp từ **`"ĐỂ ĐỂ"`** (`modified_beam_search` bù lại bắt được thêm `"À ... LÀ"` và hạ `first_token` từ `2109 ms` xuống `1511 ms`, đổi lấy `RTF` tăng nhẹ từ `0.01657` lên `0.01892`). Trong khi đó, `Vi-30M` (có lợi thế nhìn toàn câu khi decode offline) không bị lặp `"ĐỂ ĐỂ"`. Khi triển khai thật cho phụ đề tiếng Việt, bạn nên cân nhắc lớp khử lặp từ nhẹ (post-processing deduplication) nếu dùng True Streaming!
 4. **Chi phí RAM:** `Gipformer 1.5` chiếm `~278 MiB` Peak RSS trên macOS Apple Silicon (hơn `Vi-30M` khoảng `~53–63 MiB`), hoàn toàn khả thi trên điện thoại Android tầm trung `6–8 GB RAM`, còn máy `4 GB RAM` nên ưu tiên `Vi-30M`.
 
@@ -201,7 +201,7 @@ flowchart TB
 ### Bốn chi tiết kỹ thuật bắt buộc trong `android/`
 
 1. **`sherpa-onnx-2.0.4.aar` & `16 KB` page size:** Bản `v2.0.4` nâng cấp ONNX Runtime lên dòng `1.28.x`, kết hợp với `ndkVersion = "27.2.12479018"`, `-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON`, `-Wl,-z,max-page-size=16384`, và `useLegacyPackaging = false`. Trong CI (`build-android-apk.yml`), workflow giải nén **mọi file `lib/arm64-v8a/*.so`** trong `app-debug.apk` và chạy `llvm-readelf -lW` để chặn ngay nếu bất kỳ phân đoạn `LOAD` nào dưới `0x4000`.
-2. **Pipeline 2 coroutine SPSC lock-free thật:** `StreamingAsrController.kt` tách rõ **producer** (`Dispatchers.IO`, ưu tiên `THREAD_PRIORITY_URGENT_AUDIO`, chỉ đọc `AudioRecord` → `ringBridge.push()`) và **consumer** (`Dispatchers.Default`, chỉ `ringBridge.pop()` → `sherpa-onnx`) qua 2 vùng nhớ `DirectByteBuffer` tách biệt (`pushScratch` / `popScratch`) cùng một lõi `ring_buffer.hpp` C++20 dùng chung cho macOS, Linux và Android — hiển thị trực tiếp `Drops` trên HUD.
+2. **Pipeline 2 coroutine SPSC lock-free thật:** `StreamingAsrController.kt` tách rõ **producer** (`Dispatchers.IO`, ưu tiên `THREAD_PRIORITY_URGENT_AUDIO`, chỉ đọc `AudioRecord` → `ringBridge.push()`) và **consumer** (`Dispatchers.Default`, chỉ `ringBridge.pop()` → `sherpa-onnx`) qua 2 vùng nhớ `DirectByteBuffer` tách biệt (`pushScratch` / `popScratch`) cùng một lõi `ring_buffer.hpp` C++20 dùng chung cho macOS, Linux và Android - hiển thị trực tiếp `Drops` trên HUD.
 3. **Tải nguyên tử có ghim `SHA-256` cho cả 2 chế độ:** `ModelDeliveryManager.kt` ghim cứng chữ ký **`SHA-256` thật** (lấy từ Hugging Face LFS & GitHub Releases) cho cả 4 tệp `Gipformer 1.5`, `silero_vad_v5.onnx`, và gói nén `vi-zipformer-30m-int8.tar.bz2`, tự động xử lý chuyển hướng chéo host HTTPS và giải nén `.tar.bz2` an toàn (chặn path traversal).
 4. **Vòng đời Android 14/15+ & R8 an toàn:** `ThermalMemoryGuard.kt` chỉ giải phóng model ở `TRIM_MEMORY_BACKGROUND (40)` hoặc `THERMAL_STATUS >= CRITICAL` (chờ `cancelAndJoin()` trước khi `release()` native memory). `proguard-rules.pro` giữ nguyên `native <methods>` cho `dev.tuandung222.edgeasr.**` và `com.k2fsa.sherpa.onnx.**`, và CI biên dịch cả **`assembleDebug` lẫn `assembleRelease`** (minify + shrinkResources).
 
@@ -246,7 +246,7 @@ assert audit["all_passed"]
 ```
 
 ::: {.callout-tip}
-## Quy tắc nhớ nhanh (Cheat Sheet — Bài 03)
+## Quy tắc nhớ nhanh (Cheat Sheet: Bài 03)
 1. **Dùng `Gipformer 1.5 INT8 Streaming`** khi cần phụ đề realtime tiếng Việt phi thương mại (`CC BY-NC 4.0`); dùng **`Vi-30M INT8 + Silero VAD`** cho sản phẩm thương mại (`Apache-2.0`, `~32 MiB`).
 2. **Luôn cài `sherpa-onnx` kèm `sherpa-onnx-core`** khi dùng `uv`.
 3. **Đệm `1.0 s` im lặng trước `input_finished()`** để không mất từ cuối.
@@ -267,10 +267,10 @@ assert audit["all_passed"]
 3. Trong lúc người dùng đang nói, `vi-zipformer-30m-int8` chỉ chạy `Silero VAD v5` ở mỗi chunk `100 ms` (~`0.2–0.3 ms`). Toàn bộ công giải mã Transducer dồn về bước `vad.flush()` (`28.8–33.3 ms`), nên `RTF` thật phải tính cả `flush_infer_ms`.
 </details>
 
-**Bước tiếp theo:** Mở **[04 — Benchmark & Release Gate tự động](04-benchmarking-and-release-gate.qmd)** để hoàn thiện bộ chỉ số đánh giá và kiểm duyệt phát hành fail-closed.
+**Bước tiếp theo:** Mở **[04 - Benchmark & Release Gate tự động](04-benchmarking-and-release-gate.qmd)** để hoàn thiện bộ chỉ số đánh giá và kiểm duyệt phát hành fail-closed.
 
 ## 6. Tài liệu tham khảo
 
-- G-Group AI Lab — *Gipformer: Efficient Vietnamese Speech Recognition* (`ggroup-ai-lab/gipformer`, Hugging Face `g-group-ai-lab/gipformer1.5-68M-rnnt-streaming`).
+- G-Group AI Lab - *Gipformer: Efficient Vietnamese Speech Recognition* (`ggroup-ai-lab/gipformer`, Hugging Face `g-group-ai-lab/gipformer1.5-68M-rnnt-streaming`).
 - `k2-fsa/sherpa-onnx` Release `v2.0.4` & `asr-models` (`sherpa-onnx-zipformer-vi-30M-int8-2026-02-09`, `sherpa-onnx-2.0.4.aar`).
-- Android Developers — *Support 16 KB Page Sizes*, *`AudioRecord`*, & *`ComponentCallbacks2` (`onTrimMemory`)*.
+- Android Developers - *Support 16 KB Page Sizes*, *`AudioRecord`*, & *`ComponentCallbacks2` (`onTrimMemory`)*.

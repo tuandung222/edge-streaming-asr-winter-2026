@@ -21,7 +21,7 @@ class StreamingModelConfig:
 
     Design note: the depthwise conv (``kernel_size=5``) is strictly frame-causal
     (carries ``conv_cache = kernel_size - 1`` frames), while the rolling KV-cache
-    self-attention (``cache_len=16``) is **chunk-causal** — matching the standard
+    self-attention (``cache_len=16``) is **chunk-causal** - matching the standard
     Zipformer/Emformer/FastConformer streaming paradigm where algorithmic lookahead
     equals ``chunk_frames * hop_ms``.
     """

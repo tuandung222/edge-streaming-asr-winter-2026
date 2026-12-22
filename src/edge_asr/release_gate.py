@@ -227,7 +227,7 @@ def _render_report_qmd(
     sb = manifest.streaming_bench
     subtitle_line = (
         'subtitle: "Kiểm chứng Streaming Fbank, Stateful ONNX INT8, RTF & '
-        f'Android 16 KB Audit — {manifest.run_date}"'
+        f'Android 16 KB Audit - {manifest.run_date}"'
     )
     fbank_line = (
         f"- **Sai số Streaming vs Offline Log-Mel Fbank:** "
@@ -260,7 +260,7 @@ def _render_report_qmd(
         f"**Chuẩn trang Android:** `{manifest.page_size_bytes}` B (`16 KB`)"
     )
     return f"""---
-title: "Báo cáo Release Gate tự động — Edge Streaming ASR"
+title: "Báo cáo Release Gate tự động - Edge Streaming ASR"
 {subtitle_line}
 ---
 
