@@ -1,33 +1,34 @@
 <style>
   /* Force crisp, light high-contrast Mermaid subgraphs & labels */
+  svg.mermaid-js .cluster rect,
+  .edge-diagram-stage svg .cluster rect,
   .cell-output-display .mermaid .cluster rect,
-  .mermaid .cluster rect,
-  pre.mermaid .cluster rect {
+  .mermaid .cluster rect {
     fill: #f8fafc !important;
     stroke: #cbd5e1 !important;
     stroke-width: 1.5px !important;
     rx: 10px !important;
     ry: 10px !important;
   }
-  .cell-output-display .mermaid .cluster-label span,
-  .cell-output-display .mermaid .cluster-label text,
-  .cell-output-display .mermaid .cluster-label p,
-  .mermaid .cluster-label span,
-  .mermaid .cluster-label text,
-  .mermaid .cluster-label p {
+  svg.mermaid-js .cluster-label span,
+  svg.mermaid-js .cluster-label text,
+  svg.mermaid-js .cluster-label p,
+  .edge-diagram-stage svg .cluster-label span,
+  .edge-diagram-stage svg .cluster-label text,
+  .edge-diagram-stage svg .cluster-label p {
     color: #0f172a !important;
     fill: #0f172a !important;
     font-weight: 700 !important;
     font-size: 13px !important;
   }
-  .cell-output-display .mermaid .edgeLabel,
-  .mermaid .edgeLabel {
+  svg.mermaid-js .edgeLabel,
+  .edge-diagram-stage svg .edgeLabel {
     background-color: #ffffff !important;
     color: #334155 !important;
   }
 
   /* Interactive zoom/pan/fullscreen wrapper */
-  .asr-diagram-shell {
+  .edge-diagram-shell {
     position: relative;
     margin: 1rem 0 1.4rem;
     border: 1px solid #cbd5e1;
@@ -36,7 +37,7 @@
     box-shadow: 0 3px 14px rgba(15, 23, 42, 0.05);
     overflow: hidden;
   }
-  .asr-diagram-toolbar {
+  .edge-diagram-toolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -47,18 +48,18 @@
     font-size: 0.78rem;
     color: #475569;
   }
-  .asr-diagram-toolbar-hint {
+  .edge-diagram-toolbar-hint {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .asr-diagram-btns {
+  .edge-diagram-btns {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
   }
-  .asr-diagram-btn {
+  .edge-diagram-btn {
     border: 1px solid #cbd5e1;
     background: #ffffff;
     color: #0f172a;
@@ -69,10 +70,10 @@
     cursor: pointer;
     line-height: 1.45;
   }
-  .asr-diagram-btn:hover {
+  .edge-diagram-btn:hover {
     background: #e2e8f0;
   }
-  .asr-diagram-viewport {
+  .edge-diagram-viewport {
     position: relative;
     width: 100%;
     overflow: hidden;
@@ -85,10 +86,10 @@
     background: #ffffff;
     user-select: none;
   }
-  .asr-diagram-viewport.dragging {
+  .edge-diagram-viewport.dragging {
     cursor: grabbing;
   }
-  .asr-diagram-stage {
+  .edge-diagram-stage {
     transform-origin: center center;
     transition: transform 0.08s ease-out;
     display: flex;
@@ -96,7 +97,7 @@
     justify-content: center;
     width: 100%;
   }
-  .asr-diagram-stage svg {
+  .edge-diagram-stage svg {
     max-width: 100%;
     height: auto;
   }
@@ -107,7 +108,7 @@
   }
 
   /* Fullscreen modal */
-  .asr-modal-backdrop {
+  .edge-modal-backdrop {
     position: fixed;
     inset: 0;
     z-index: 9999;
@@ -117,7 +118,7 @@
     padding: 18px;
     backdrop-filter: blur(2px);
   }
-  .asr-modal-card {
+  .edge-modal-card {
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -126,7 +127,7 @@
     overflow: hidden;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
   }
-  .asr-modal-viewport {
+  .edge-modal-viewport {
     flex: 1;
     overflow: hidden;
     display: flex;
@@ -136,16 +137,16 @@
     background: #f8fafc;
     user-select: none;
   }
-  .asr-modal-viewport.dragging {
+  .edge-modal-viewport.dragging {
     cursor: grabbing;
   }
-  .asr-modal-stage {
+  .edge-modal-stage {
     transform-origin: center center;
     display: flex;
     align-items: center;
     justify-content: center;
   }
-  .asr-modal-stage svg {
+  .edge-modal-stage svg {
     width: min(92vw, 1500px);
     height: auto;
     max-height: none !important;
@@ -200,7 +201,7 @@
     viewport.addEventListener("pointercancel", endDrag);
     viewport.addEventListener("dblclick", reset);
     viewport.addEventListener("wheel", (e) => {
-      if (!e.ctrlKey && !e.metaKey && !viewport.classList.contains("asr-modal-viewport")) return;
+      if (!e.ctrlKey && !e.metaKey && !viewport.classList.contains("edge-modal-viewport")) return;
       e.preventDefault();
       setScale(scale * (e.deltaY < 0 ? 1.15 : 0.87));
     }, { passive: false });
@@ -215,26 +216,26 @@
 
   function openFullscreen(svgEl) {
     const backdrop = document.createElement("div");
-    backdrop.className = "asr-modal-backdrop";
+    backdrop.className = "edge-modal-backdrop";
 
     const card = document.createElement("div");
-    card.className = "asr-modal-card";
+    card.className = "edge-modal-card";
 
     const bar = document.createElement("div");
-    bar.className = "asr-diagram-toolbar";
+    bar.className = "edge-diagram-toolbar";
     bar.innerHTML =
-      '<span class="asr-diagram-toolbar-hint">Lăn chuột để zoom · Kéo thả để di chuyển · Nhấn đúp để đặt lại · Esc để đóng</span>' +
-      '<div class="asr-diagram-btns">' +
-      '<button class="asr-diagram-btn" data-act="out">−</button>' +
-      '<button class="asr-diagram-btn" data-act="reset">100%</button>' +
-      '<button class="asr-diagram-btn" data-act="in">+</button>' +
-      '<button class="asr-diagram-btn" data-act="close">× Đóng</button>' +
+      '<span class="edge-diagram-toolbar-hint">Lăn chuột để zoom · Kéo thả để di chuyển · Nhấn đúp để đặt lại · Esc để đóng</span>' +
+      '<div class="edge-diagram-btns">' +
+      '<button class="edge-diagram-btn" data-act="out">−</button>' +
+      '<button class="edge-diagram-btn" data-act="reset">100%</button>' +
+      '<button class="edge-diagram-btn" data-act="in">+</button>' +
+      '<button class="edge-diagram-btn" data-act="close">× Đóng</button>' +
       '</div>';
 
     const vp = document.createElement("div");
-    vp.className = "asr-modal-viewport";
+    vp.className = "edge-modal-viewport";
     const stage = document.createElement("div");
-    stage.className = "asr-modal-stage";
+    stage.className = "edge-modal-stage";
     const cloned = svgEl.cloneNode(true);
     cloned.removeAttribute("height");
     cloned.style.maxWidth = "none";
@@ -265,38 +266,38 @@
     bar.querySelector('[data-act="close"]').addEventListener("click", close);
   }
 
-  function enhanceNode(node) {
-    if (!node || node.dataset.asrEnhanced === "1") return;
-    const svg = node.querySelector("svg");
-    if (!svg) return;
-    node.dataset.asrEnhanced = "1";
+  function enhanceSvg(svg) {
+    if (!svg || svg.dataset.edgeEnhanced === "1") return;
+    if (svg.closest(".edge-diagram-shell")) return;
+    // Ensure real Mermaid content is rendered (never an empty placeholder)
+    if (!svg.querySelector("g.nodes, g.clusters, .node, .cluster, path")) return;
+    svg.dataset.edgeEnhanced = "1";
 
-    // Remove accidental sibling border/background on nested Quarto mermaid wrapper
     const shell = document.createElement("div");
-    shell.className = "asr-diagram-shell";
+    shell.className = "edge-diagram-shell";
 
     const bar = document.createElement("div");
-    bar.className = "asr-diagram-toolbar";
+    bar.className = "edge-diagram-toolbar";
     bar.innerHTML =
-      '<span class="asr-diagram-toolbar-hint">Sơ đồ tương tác · Kéo để pan · Ctrl/⌘+scroll để zoom</span>' +
-      '<div class="asr-diagram-btns">' +
-      '<button class="asr-diagram-btn" data-act="out" title="Thu nhỏ">−</button>' +
-      '<button class="asr-diagram-btn" data-act="reset" title="Đặt lại">100%</button>' +
-      '<button class="asr-diagram-btn" data-act="in" title="Phóng to">+</button>' +
-      '<button class="asr-diagram-btn" data-act="full" title="Xem toàn màn hình">⛶ Phóng to</button>' +
+      '<span class="edge-diagram-toolbar-hint">Sơ đồ tương tác · Kéo để pan · Ctrl/⌘+scroll để zoom</span>' +
+      '<div class="edge-diagram-btns">' +
+      '<button class="edge-diagram-btn" data-act="out" title="Thu nhỏ">−</button>' +
+      '<button class="edge-diagram-btn" data-act="reset" title="Đặt lại">100%</button>' +
+      '<button class="edge-diagram-btn" data-act="in" title="Phóng to">+</button>' +
+      '<button class="edge-diagram-btn" data-act="full" title="Xem toàn màn hình">⛶ Phóng to</button>' +
       '</div>';
 
     const vp = document.createElement("div");
-    vp.className = "asr-diagram-viewport";
+    vp.className = "edge-diagram-viewport";
     const stage = document.createElement("div");
-    stage.className = "asr-diagram-stage";
+    stage.className = "edge-diagram-stage";
+
+    const parent = svg.parentNode;
+    parent.insertBefore(shell, svg);
     stage.appendChild(svg);
     vp.appendChild(stage);
-
-    node.parentNode.insertBefore(shell, node);
     shell.appendChild(bar);
     shell.appendChild(vp);
-    node.style.display = "none";
 
     const resetBtn = bar.querySelector('[data-act="reset"]');
     const ctl = attachPanZoom(vp, stage, resetBtn, 1.0);
@@ -306,16 +307,19 @@
     bar.querySelector('[data-act="full"]').addEventListener("click", () => openFullscreen(svg));
   }
 
+  let scanTimer = null;
   function scan() {
-    document.querySelectorAll(".mermaid, pre.mermaid").forEach(enhanceNode);
+    // Wait until Quarto mermaid-init.js finishes converting ALL pre.mermaid-js into svg.mermaid-js
+    if (document.querySelectorAll("pre.mermaid-js").length > 0) return;
+    document.querySelectorAll("svg.mermaid-js").forEach(enhanceSvg);
+  }
+  function scheduleScan() {
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = setTimeout(scan, 200);
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", scan);
-  } else {
-    scan();
-  }
-  const obs = new MutationObserver(() => scan());
+  window.addEventListener("load", scheduleScan);
+  const obs = new MutationObserver(scheduleScan);
   obs.observe(document.documentElement, { childList: true, subtree: true });
 })();
 </script>
